@@ -1,0 +1,35 @@
+TALOS Orbit Source-Available Non-Commercial License (v1.0)
+Copyright (c) 2026 TALOS / Hanhan758. All rights reserved.
+
+1. Permitted Non-Commercial Use
+Permission is hereby granted, free of charge, to any individual obtaining a copy
+of this software and associated documentation files (the "Software"), to view,
+download, compile, execute, and modify the Software strictly for personal,
+educational, academic, or non-commercial research purposes, subject to the
+following conditions:
+- The above copyright notice and this license notice shall be included in all
+  copies or substantial portions of the Software.
+- Existing brand attributions, third-party notices, and component licenses
+  (including `app/Resources/TalosBall/runtime/LICENSE-COMMERCIAL.md` and
+  `NOTICE.md`) must remain intact.
+
+2. Commercial Use Restrictions
+Without prior written commercial license from the copyright holder, you may NOT:
+- Use, distribute, sell, sublicense, or bundle the Software (or derivative works
+  based on the Software) for any commercial purpose or revenue generation;
+- Offer the Software as a paid product, paid add-on, managed service, or
+  proprietary enterprise distribution;
+- Remove, obscure, or misrepresent the TALOS / TALOS Orbit trademarks, icons,
+  or attribution notices.
+
+For commercial licensing inquiries, please contact the repository owner via
+GitHub (https://github.com/Hanhan758/talos-orbit).
+
+3. Disclaimer of Warranty & Limitation of Liability
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
