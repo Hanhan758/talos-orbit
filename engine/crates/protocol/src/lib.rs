@@ -64,7 +64,7 @@ pub fn now_iso8601() -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum PlanKind { Clean, BuildArtifacts, Uninstall, DiskTrash, AppUpdate, StartupEnable, StartupDisable }
+pub enum PlanKind { Clean, BuildArtifacts, Uninstall, Orphans, DiskTrash, AppUpdate, StartupEnable, StartupDisable }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

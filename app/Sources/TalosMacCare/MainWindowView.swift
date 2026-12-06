@@ -19,7 +19,7 @@ struct MainWindowView: View {
             VStack(spacing: 0) {
                 // 顶部品牌识别区
                 HStack(spacing: 12) {
-                    Image(nsImage: NSApp.applicationIconImage)
+                    Image(nsImage: state.selectedIconVariant.appIconImage ?? NSApp.applicationIconImage)
                         .resizable()
                         .interpolation(.high)
                         .frame(width: 34, height: 34)
@@ -34,7 +34,7 @@ struct MainWindowView: View {
                                 .frame(width: 7, height: 7)
                                 .help(state.isWatchingStatus ? "实时遥测运行中" : "实时遥测已暂停")
                         }
-                        Text("v2.1 · Rust 常驻")
+                        Text("v2.2 · Rust 常驻")
                             .font(.system(size: TalosTheme.typeLabelSm, weight: .medium))
                             .foregroundStyle(t.textTertiary)
                     }
@@ -263,6 +263,61 @@ struct SettingsView: View {
                         .pickerStyle(.segmented)
                         .frame(width: 150)
                     }
+
+                    Divider().opacity(0.35)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("TalosBall 应用图标形态").font(.system(size: TalosTheme.typeBodyMd, weight: .medium)).foregroundStyle(t.textPrimary)
+                                Text("点击即时切换 Dock 图标、侧边栏图标与顶部菜单栏 TalosBall 迷你形态").font(.system(size: TalosTheme.typeLabelSm)).foregroundStyle(t.textTertiary)
+                            }
+                            Spacer()
+                            Toggle("菜单栏同步", isOn: $state.useTalosBallMenuBarIcon)
+                                .toggleStyle(.switch)
+                                .font(.system(size: TalosTheme.typeLabelSm, weight: .medium))
+                                .foregroundStyle(t.textSecondary)
+                        }
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 148), spacing: 10)], spacing: 10) {
+                            ForEach(AppIconVariant.allCases) { variant in
+                                let selected = state.selectedIconVariant == variant
+                                Button {
+                                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                                        state.selectedIconVariant = variant
+                                    }
+                                    state.toastMessage = "已切换为「\(variant.title)」图标形态。"
+                                } label: {
+                                    VStack(spacing: 6) {
+                                        if let img = variant.appIconImage {
+                                            Image(nsImage: img)
+                                                .resizable()
+                                                .interpolation(.high)
+                                                .frame(width: 56, height: 56)
+                                                .shadow(color: selected ? Color(hex: 0x38B6FF).opacity(0.35) : .clear, radius: 8, y: 2)
+                                        }
+                                        Text(variant.title)
+                                            .font(.system(size: TalosTheme.typeLabelMd, weight: selected ? .bold : .medium))
+                                            .foregroundStyle(selected ? t.textPrimary : t.textSecondary)
+                                        Text(variant.subtitle)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(t.textTertiary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 6)
+                                    .background(selected ? Color(hex: 0x38B6FF).opacity(0.14) : t.sunken.opacity(0.55))
+                                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .stroke(selected ? Color(hex: 0x38B6FF).opacity(0.75) : t.borderSubtle, lineWidth: selected ? 1.5 : 1)
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
                 }
 
                 // 2. 遥测与菜单栏 HUD
@@ -347,6 +402,45 @@ struct SettingsView: View {
 
                     Divider().opacity(0.35)
 
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("用户自定义保护目录").font(.system(size: TalosTheme.typeBodyMd, weight: .medium)).foregroundStyle(t.textPrimary)
+                                Text("除硬编码 AI 黑名单外，以下目录同样在扫描与执行阶段双重跳过")
+                                    .font(.system(size: TalosTheme.typeLabelSm)).foregroundStyle(t.textTertiary)
+                            }
+                            Spacer()
+                            Button("添加目录") { state.addCustomProtectedPath() }
+                                .buttonStyle(.bordered)
+                        }
+                        if state.customProtectedPaths.isEmpty {
+                            Text("暂未添加自定义保护目录")
+                                .font(.system(size: TalosTheme.typeLabelSm))
+                                .foregroundStyle(t.textTertiary)
+                        } else {
+                            ForEach(state.customProtectedPaths, id: \.self) { path in
+                                HStack(spacing: 8) {
+                                    Image(systemName: "folder.badge.gearshape").foregroundStyle(Color(hex: 0x2EC4B6))
+                                    Text(path)
+                                        .font(.system(size: TalosTheme.typeLabelSm, design: .monospaced))
+                                        .foregroundStyle(t.textSecondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer()
+                                    Button("移除") { state.removeCustomProtectedPath(path) }
+                                        .buttonStyle(.borderless)
+                                        .font(.system(size: TalosTheme.typeLabelSm))
+                                        .foregroundStyle(t.attention)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(t.sunken.opacity(0.6))
+                                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            }
+                        }
+                    }
+
+                    Divider().opacity(0.35)
+
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("链式哈希审计日志").font(.system(size: TalosTheme.typeBodyMd, weight: .medium)).foregroundStyle(t.textPrimary)
@@ -364,14 +458,30 @@ struct SettingsView: View {
                     }
                 }
 
-                // 4. 关于 TALOS Orbit
+                // 4. Homebrew 与终端 CLI
+                settingsCard(title: "Homebrew 分发与终端 CLI", symbol: "terminal.fill", color: Color(hex: 0xFF8A4C), theme: t) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("一行安装 / 升级（同时自动注册 `orbit` 终端命令）")
+                            .font(.system(size: TalosTheme.typeBodyMd, weight: .medium)).foregroundStyle(t.textPrimary)
+                        Text("brew tap Hanhan758/talos-orbit https://github.com/Hanhan758/talos-orbit && brew install --cask talos-orbit")
+                            .font(.system(size: TalosTheme.typeLabelSm, design: .monospaced))
+                            .foregroundStyle(t.textSecondary)
+                            .textSelection(.enabled)
+                        Text("常用终端命令：orbit status · orbit clean --dry-run · orbit orphans --dry-run · orbit ai-audit · orbit ports")
+                            .font(.system(size: TalosTheme.typeLabelSm, design: .monospaced))
+                            .foregroundStyle(t.textTertiary)
+                            .textSelection(.enabled)
+                    }
+                }
+
+                // 5. 关于 TALOS Orbit
                 HStack(spacing: 14) {
                     Image(nsImage: NSApp.applicationIconImage)
                         .resizable()
                         .frame(width: 44, height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("TALOS Orbit 2.0.0")
+                        Text("TALOS Orbit 2.2.0")
                             .font(.system(size: TalosTheme.typeTitleSm, weight: .bold))
                             .foregroundStyle(t.textPrimary)
                         Text("AI 时代开发者专属原生 Mac 管家 · SwiftUI + Rust 单二进制引擎 (arm64)")

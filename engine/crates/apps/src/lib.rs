@@ -431,6 +431,134 @@ fn accurate_dir_size(path: &Path) -> u64 {
     total
 }
 
+/// 扫描已卸载应用的孤立残留（保守高精度：仅识别 3 段反向域名 Bundle ID 命名条目，排除 Apple/系统/当前已安装/AI 资产）
+pub fn scan_orphan_remnants(home_root: &Path, custom_protected: &[String], cancelled: &Arc<AtomicBool>) -> Vec<PlanItem> {
+    let mut installed_bundles: HashSet<String> = HashSet::new();
+    let app_roots = [
+        PathBuf::from("/Applications"),
+        home_root.join("Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ];
+    for root in app_roots {
+        let Ok(rd) = fs::read_dir(&root) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("app") { continue; }
+            if let Ok(val) = plist::Value::from_file(p.join("Contents/Info.plist"))
+                && let Some(dict) = val.into_dictionary()
+                && let Some(bid) = dict.get("CFBundleIdentifier").and_then(|v| v.as_string())
+            {
+                let b = bid.trim().to_lowercase();
+                if !b.is_empty() {
+                    installed_bundles.insert(b);
+                }
+            }
+        }
+    }
+
+    let safe_prefixes = [
+        "com.apple.", "group.com.apple.", "local.talos.", "com.talos.", "ai.talos.",
+        "org.swift.", "com.google.googleupdater", "com.anthropic.", "com.openai.",
+        "com.docker.", "com.microsoft.vscode", "com.todesktop.230313mzl4w4u92",
+        "com.google.antigravity",
+    ];
+    let sensitive_words = [
+        "noos", "sanctum", "memory", "brain", "keychain", "cloudkit", "tcc",
+        "ollama", "huggingface", "lmstudio", "lm-studio", "ssh", "gnupg",
+    ];
+    let scan_dirs = [
+        ("Caches", "孤立缓存"),
+        ("Saved Application State", "孤立窗口状态"),
+        ("HTTPStorages", "孤立网络存储"),
+        ("WebKit", "孤立 WebKit 数据"),
+        ("Containers", "孤立沙箱容器"),
+        ("Preferences", "孤立偏好设置"),
+    ];
+
+    let mut candidates: Vec<(PathBuf, String, &'static str)> = Vec::new();
+    let mut seen = HashSet::<PathBuf>::new();
+
+    for (sub, label) in scan_dirs {
+        if cancelled.load(std::sync::atomic::Ordering::Relaxed) { break; }
+        let dir = home_root.join("Library").join(sub);
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !seen.insert(p.clone()) { continue; }
+            if fs::symlink_metadata(&p).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
+            let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let raw_lower = name.to_lowercase();
+            let normalized = raw_lower
+                .trim_end_matches(".plist")
+                .trim_end_matches(".savedstate")
+                .trim_end_matches(".binarycookies");
+
+            if !looks_like_bundle_id(normalized) { continue; }
+            if safe_prefixes.iter().any(|pref| normalized.starts_with(pref)) { continue; }
+            if sensitive_words.iter().any(|w| normalized.contains(w)) { continue; }
+            let path_str = p.to_string_lossy();
+            if custom_protected.iter().any(|cp| {
+                let t = cp.trim().trim_end_matches('/');
+                !t.is_empty() && (path_str == t || path_str.starts_with(&format!("{t}/")))
+            }) {
+                continue;
+            }
+
+            // 与已安装应用精确匹配或归属同一应用前缀（如 helper / shipit）则跳过
+            let belongs_to_installed = installed_bundles.iter().any(|b| {
+                normalized == b
+                    || normalized.starts_with(&format!("{b}."))
+                    || b.starts_with(&format!("{normalized}."))
+            });
+            if belongs_to_installed { continue; }
+
+            candidates.push((p, name, label));
+        }
+    }
+
+    let mut items: Vec<PlanItem> = candidates
+        .into_par_iter()
+        .filter_map(|(p, name, label)| {
+            if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return None; }
+            let bytes = if p.is_dir() {
+                accurate_dir_size(&p)
+            } else {
+                fs::symlink_metadata(&p).map(|m| m.blocks().saturating_mul(512).max(m.len())).unwrap_or(0)
+            };
+            if bytes == 0 { return None; }
+            let snap = capture_snapshot(&p).ok()?;
+            Some(PlanItem {
+                id: format!("orphan-{}-{}", snap.dev, snap.ino),
+                title: format!("{label} · {name}"),
+                category: label.into(),
+                group: Some("孤立残留".into()),
+                path: Some(p.to_string_lossy().into_owned()),
+                bytes,
+                protected: false,
+                selected_by_default: false,
+                requires_admin: false,
+                reason: Some("未在已安装应用中匹配到此 Bundle ID，移入废纸篓可随时恢复。".into()),
+                snapshot: Some(snap),
+                metadata: json!({ "role": "orphan_remnant", "entryName": name }),
+            })
+        })
+        .collect();
+
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.title.cmp(&b.title)));
+    items
+}
+
+fn looks_like_bundle_id(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('.').collect();
+    if parts.len() < 3 { return false; }
+    let tld = parts[0];
+    if !matches!(tld, "com" | "org" | "net" | "io" | "app" | "dev" | "me" | "co" | "cn" | "ai" | "gg" | "tv" | "uk" | "de" | "fr" | "jp") {
+        return false;
+    }
+    parts.iter().all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -449,5 +577,32 @@ mod tests {
         let items = build_uninstall_plan_items(home.path(), std::slice::from_ref(&demo.path), &apps);
         assert!(items.iter().any(|i| i.title.contains("应用本体")));
         assert!(items.iter().any(|i| i.title.contains("com.example.demo") && !i.protected));
+    }
+
+    #[test]
+    fn orphan_scan_finds_uninstalled_bundle_and_skips_installed_and_apple() {
+        let home = tempdir().unwrap();
+        let app_dir = home.path().join("Applications/Alive.app/Contents");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::write(app_dir.join("Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.vendor.alive</string><key>CFBundleName</key><string>Alive</string></dict></plist>"#).unwrap();
+
+        let alive_cache = home.path().join("Library/Caches/com.vendor.alive");
+        let ghost_cache = home.path().join("Library/Caches/com.vendor.ghostapp");
+        let apple_cache = home.path().join("Library/Caches/com.apple.Safari");
+        let protected_cache = home.path().join("Library/Caches/com.vendor.keepme");
+        for d in [&alive_cache, &ghost_cache, &apple_cache, &protected_cache] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("data.bin"), vec![1u8; 4096]).unwrap();
+        }
+
+        let orphans = scan_orphan_remnants(
+            home.path(),
+            &[protected_cache.to_string_lossy().into_owned()],
+            &Arc::new(AtomicBool::new(false)),
+        );
+        assert!(orphans.iter().any(|i| i.title.contains("com.vendor.ghostapp")));
+        assert!(!orphans.iter().any(|i| i.title.contains("com.vendor.alive")));
+        assert!(!orphans.iter().any(|i| i.title.contains("com.apple.Safari")));
+        assert!(!orphans.iter().any(|i| i.title.contains("com.vendor.keepme")));
     }
 }

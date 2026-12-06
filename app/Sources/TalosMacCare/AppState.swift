@@ -2,6 +2,71 @@ import AppKit
 import Foundation
 import SwiftUI
 
+enum AppIconVariant: String, CaseIterable, Identifiable {
+    case orbit
+    case classic
+    case happy
+    case radar
+    case gem
+    case wedge
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .orbit: return "经典星轨"
+        case .classic: return "纯净待机"
+        case .happy: return "微笑守护"
+        case .radar: return "扫描巡检"
+        case .gem: return "菱形晶核"
+        case .wedge: return "三角先锋"
+        }
+    }
+
+    var subtitle: String {
+        switch self {
+        case .orbit: return "Orbit 星环 · 奶油白球"
+        case .classic: return "原版极简炭黑"
+        case .happy: return "笑眼 · 暖光微腮"
+        case .radar: return "圆睁 · 科技青环"
+        case .gem: return "Gem 晶核 · 紫电环"
+        case .wedge: return "Wedge 轮廓 · 琥珀光"
+        }
+    }
+
+    private static var appImageCache: [AppIconVariant: NSImage] = [:]
+    private static var menuBarImageCache: [AppIconVariant: NSImage] = [:]
+
+    var appIconImage: NSImage? {
+        if let cached = Self.appImageCache[self] { return cached }
+        guard let url = Self.locateIconURL(fileName: "icon-\(rawValue).png"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        Self.appImageCache[self] = img
+        return img
+    }
+
+    var menuBarIconImage: NSImage? {
+        if let cached = Self.menuBarImageCache[self] { return cached }
+        guard let url = Self.locateIconURL(fileName: "menubar-\(rawValue).png"),
+              let img = NSImage(contentsOf: url) else { return nil }
+        img.isTemplate = true
+        img.size = NSSize(width: 18, height: 18)
+        Self.menuBarImageCache[self] = img
+        return img
+    }
+
+    private static func locateIconURL(fileName: String) -> URL? {
+        if let res = Bundle.main.resourceURL {
+            let bundled = res.appendingPathComponent("AppIcons/\(fileName)")
+            if FileManager.default.fileExists(atPath: bundled.path) { return bundled }
+        }
+        let devPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Resources/AppIcons/\(fileName)")
+        if FileManager.default.fileExists(atPath: devPath.path) { return devPath }
+        return nil
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     let engine = EngineClient()
@@ -10,7 +75,25 @@ final class AppState: ObservableObject {
     @Published var isDarkMode: Bool = UserDefaults.standard.object(forKey: "orbit.isDarkMode") as? Bool ?? true {
         didSet { UserDefaults.standard.set(isDarkMode, forKey: "orbit.isDarkMode") }
     }
+    @Published var selectedIconVariant: AppIconVariant = {
+        let raw = UserDefaults.standard.string(forKey: "orbit.iconVariant") ?? AppIconVariant.orbit.rawValue
+        return AppIconVariant(rawValue: raw) ?? .orbit
+    }() {
+        didSet {
+            UserDefaults.standard.set(selectedIconVariant.rawValue, forKey: "orbit.iconVariant")
+            applyAppIcon()
+        }
+    }
+    @Published var useTalosBallMenuBarIcon: Bool = UserDefaults.standard.object(forKey: "orbit.useTalosBallMenuBarIcon") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(useTalosBallMenuBarIcon, forKey: "orbit.useTalosBallMenuBarIcon") }
+    }
     var theme: TalosTheme { TalosTheme.load(isDark: isDarkMode) }
+
+    func applyAppIcon() {
+        if let img = selectedIconVariant.appIconImage {
+            NSApplication.shared.applicationIconImage = img
+        }
+    }
 
     @Published var gateStatus: GateStatus?
     @Published var bannerError: String?
@@ -34,6 +117,9 @@ final class AppState: ObservableObject {
     @Published var cleanPlan: PlanPayload?
     @Published var selectedCleanIds: Set<String> = []
     @Published var isScanningClean = false
+    @Published var aiAudit: AiAssetAuditReport?
+    @Published var isAuditingAi = false
+    @Published var customProtectedPaths: [String] = []
 
     @Published var diskMode: DiskSubMode = .sunburst
     @Published var diskPath = NSHomeDirectory()
@@ -53,6 +139,9 @@ final class AppState: ObservableObject {
     @Published var selectedAppPaths: Set<String> = []
     @Published var isLoadingApps = false
     @Published var appSearchText = ""
+    @Published var orphansPlan: PlanPayload?
+    @Published var selectedOrphanIds: Set<String> = []
+    @Published var isScanningOrphans = false
 
     @Published var devTools: [DevToolEntry] = []
     @Published var isLoadingDevTools = false
@@ -76,11 +165,13 @@ final class AppState: ObservableObject {
     func bootstrap() {
         guard !didBootstrap else { return }
         didBootstrap = true
+        applyAppIcon()
         refreshGateStatus()
         startLiveMonitor()
         // 启动后后台静默预热核心数据，切换任意页面实现 0ms 秒开
         Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
+            loadUserSettings()
             loadInstalledApps()
             loadDevTools()
             loadDevPorts()
@@ -147,6 +238,43 @@ final class AppState: ObservableObject {
         let ids = p.items.filter { selectedCleanIds.contains($0.id) && !$0.protected }.map(\.id)
         if !ids.isEmpty { pendingConfirmPlan = p; pendingConfirmIds = ids }
     }
+    func auditAiAssets() {
+        fetch("ai-assets-audit", flag: \.isAuditingAi) { (r: AiAssetAuditReport) in
+            self.aiAudit = r
+        }
+    }
+    func loadUserSettings() {
+        Task {
+            if let cfg: UserSettingsPayload = try? await engine.run(operation: "settings-get") {
+                customProtectedPaths = cfg.customProtectedPaths
+            }
+        }
+    }
+    func addCustomProtectedPath() {
+        let p = NSOpenPanel()
+        p.canChooseDirectories = true
+        p.canChooseFiles = true
+        p.allowsMultipleSelection = false
+        p.prompt = "加入保护目录"
+        if p.runModal() == .OK, let u = p.url {
+            var updated = customProtectedPaths
+            if !updated.contains(u.path) { updated.append(u.path) }
+            saveCustomProtectedPaths(updated)
+        }
+    }
+    func removeCustomProtectedPath(_ path: String) {
+        saveCustomProtectedPaths(customProtectedPaths.filter { $0 != path })
+    }
+    private func saveCustomProtectedPaths(_ paths: [String]) {
+        Task {
+            do {
+                let saved: UserSettingsPayload = try await engine.run(operation: "settings-save", payload: ["customProtectedPaths": paths])
+                customProtectedPaths = saved.customProtectedPaths
+                toastMessage = "已更新自定义保护路径，正在重新扫描安全白名单。"
+                scanClean()
+            } catch { bannerError = error.localizedDescription }
+        }
+    }
 
     // 3. 磁盘旭日轮盘 & 构建产物
     func scanDisk(path: String? = nil) {
@@ -188,6 +316,17 @@ final class AppState: ObservableObject {
     // 4. 应用、开发工具、端口、启动项、更新
     func loadInstalledApps() { fetch("apps-list", flag: \.isLoadingApps) { (r: AppsListPayload) in self.installedApps = r.apps } }
     func prepareUninstallConfirm() { if !selectedAppPaths.isEmpty { prepareConfirm("uninstall-plan", payload: ["paths": Array(selectedAppPaths)]) } }
+    func scanOrphans() {
+        fetch("orphans-plan", flag: \.isScanningOrphans) { (p: PlanPayload) in
+            self.orphansPlan = p
+            self.selectedOrphanIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
+        }
+    }
+    func openOrphansConfirm() {
+        guard let p = orphansPlan else { return }
+        let ids = p.items.filter { selectedOrphanIds.contains($0.id) && !$0.protected }.map(\.id)
+        if !ids.isEmpty { pendingConfirmPlan = p; pendingConfirmIds = ids }
+    }
     func loadDevTools() { fetch("dev-tools", flag: \.isLoadingDevTools) { (r: DevToolsPayload) in self.devTools = r.tools; self.mergeUpdatesIntoDevTools() } }
     func loadDevPorts() { fetch("dev-ports", flag: \.isLoadingPorts) { (r: DevPortsPayload) in self.devPorts = r.ports } }
     func loadStartupItems() { fetch("startup-list", flag: \.isLoadingStartup) { (r: StartupListPayload) in self.startupEntries = r.items } }
@@ -252,6 +391,7 @@ final class AppState: ObservableObject {
                 case "build-artifacts": scanBuildArtifacts()
                 case "disk-trash": selectedDiskPaths.removeAll(); scanDisk(path: diskPath)
                 case "uninstall": selectedAppPaths.removeAll(); loadInstalledApps()
+                case "orphans": selectedOrphanIds.removeAll(); scanOrphans()
                 case "app-update": scanAppUpdates(); loadDevTools()
                 case "startup-enable", "startup-disable": loadStartupItems()
                 default: break

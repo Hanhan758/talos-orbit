@@ -1,7 +1,8 @@
-//! 声明式白名单清理引擎（rayon 全核并行 + 硬编码 AI 资产黑名单）
+//! 声明式白名单清理引擎（rayon 全核并行 + 硬编码 AI 资产黑名单 + 自定义保护路径 + AI 资产体检）
 
 use jwalk::WalkDir;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
@@ -18,13 +19,13 @@ type CleanJob = (PathBuf, String, &'static str, &'static str, &'static str, &'st
 const FORBIDDEN_SEGMENTS: &[&str] = &[
     "noos", "sanctum", "memory", "brain", "conversations", "transcripts", "skills", "rules",
     "mcp", "keychains", ".ssh", ".gnupg", ".ollama/models", "ollama/models", "huggingface/hub",
-    "lm-studio/models", "com.apple.tcc", "com.apple.bird", "cloudkit",
+    "lm-studio/models", ".lmstudio/models", "com.apple.tcc", "com.apple.bird", "cloudkit",
 ];
 const FORBIDDEN_EXTS: &[&str] = &["gguf", "safetensors", "ckpt", "pt", "pth", "onnx", "env"];
 
 /// (id, group, category, title, rel_to_home, whole_dir, default_selected, reason)
 const RULES: &[RuleTuple] = &[
-    // 1. 智能体开发缓存（优先精确匹配）
+    // 1. 智能体与本地 AI 缓存（优先精确匹配，严守模型与记忆黑名单）
     ("agent-playwright", "智能体开发缓存", "浏览器缓存", "Playwright 浏览器缓存", "Library/Caches/ms-playwright", false, false, "自动化浏览器临时内核，可按需重装。"),
     ("agent-puppeteer", "智能体开发缓存", "浏览器缓存", "Puppeteer 浏览器缓存", ".cache/puppeteer", true, false, "Puppeteer 临时浏览器缓存。"),
     ("agent-cursor-cache", "智能体开发缓存", "AI IDE 缓存", "Cursor 渲染缓存", "Library/Application Support/Cursor/Cache", true, true, "仅渲染缓存，不触碰配置与对话。"),
@@ -36,21 +37,52 @@ const RULES: &[RuleTuple] = &[
     ("agent-vscode-data", "智能体开发缓存", "AI IDE 缓存", "VS Code 编译缓存", "Library/Application Support/Code/CachedData", true, true, "脚本缓存，不触碰插件与工作区。"),
     ("agent-agy-cache", "智能体开发缓存", "Agent 客户端", "Antigravity 渲染缓存", "Library/Application Support/Antigravity/Cache", true, true, "仅渲染缓存，严禁触碰 brain 与记忆。"),
     ("agent-agy-logs", "智能体开发缓存", "Agent 日志", "Antigravity 运行日志", "Library/Application Support/Antigravity/logs", false, true, "仅旧运行日志，不触碰对话与规则。"),
-    // 2. 开发者工具缓存
+    ("ai-ollama-logs", "智能体开发缓存", "本地模型日志", "Ollama 运行日志", ".ollama/logs", false, true, "仅服务运行日志，严禁触碰 .ollama/models 权重。"),
+    ("ai-lmstudio-cache", "智能体开发缓存", "本地模型缓存", "LM Studio 界面缓存", "Library/Application Support/LM Studio/Cache", true, true, "仅界面渲染缓存，严禁触碰本地模型权重。"),
+    ("ai-lmstudio-logs", "智能体开发缓存", "本地模型日志", "LM Studio 运行日志", "Library/Application Support/LM Studio/logs", false, true, "运行诊断日志，不触碰模型与配置。"),
+    // 2. 开发者工具与容器缓存
     ("xcode-derived", "开发者工具缓存", "Xcode", "Xcode DerivedData", "Library/Developer/Xcode/DerivedData", false, true, "编译中间索引，可完全重编。"),
+    ("xcode-sim-cache", "开发者工具缓存", "Xcode", "CoreSimulator 缓存", "Library/Developer/CoreSimulator/Caches", false, true, "模拟器运行镜像缓存，可安全重建。"),
+    ("xcode-ios-support", "开发者工具缓存", "Xcode", "Xcode iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", false, false, "旧版真机调试符号（体积巨大），按需勾选清理。"),
+    ("xcode-archives", "开发者工具缓存", "Xcode", "Xcode Archives 归档", "Library/Developer/Xcode/Archives", false, false, "历史打包归档，默认不勾选，请确认无需回溯后再清理。"),
+    ("docker-logs", "开发者工具缓存", "Docker", "Docker Desktop 运行日志", "Library/Containers/com.docker.docker/Data/log", false, true, "容器引擎运行日志，不影响镜像与数据卷。"),
     ("cargo-cache", "开发者工具缓存", "Rust", "Cargo 下载缓存", ".cargo/registry/cache", true, true, "crate 压缩包缓存，可自动重拉。"),
     ("npm-cache", "开发者工具缓存", "Node", "npm 缓存", ".npm/_cacache", true, true, "npm 本地缓存。"),
     ("pnpm-cache", "开发者工具缓存", "Node", "pnpm 缓存", "Library/Caches/pnpm", true, true, "pnpm 临时缓存。"),
+    ("yarn-cache", "开发者工具缓存", "Node", "Yarn 缓存", "Library/Caches/Yarn", true, true, "Yarn 本地包缓存。"),
     ("bun-cache", "开发者工具缓存", "Node", "Bun 缓存", ".bun/install/cache", true, true, "Bun 包下载缓存。"),
     ("pip-cache", "开发者工具缓存", "Python", "pip 缓存", "Library/Caches/pip", true, true, "Python wheel 缓存。"),
     ("uv-cache", "开发者工具缓存", "Python", "uv 缓存", "Library/Caches/uv", true, true, "uv 包管理器缓存。"),
     ("homebrew-cache", "开发者工具缓存", "Homebrew", "Homebrew 缓存", "Library/Caches/Homebrew", true, true, "已下载安装包缓存。"),
+    ("cocoapods-cache", "开发者工具缓存", "Apple / iOS", "CocoaPods 缓存", "Library/Caches/CocoaPods", true, true, "Pod 依赖下载缓存，可自动重拉。"),
+    ("gradle-cache", "开发者工具缓存", "JVM", "Gradle 构建缓存", ".gradle/caches", false, false, "Gradle 本地依赖与构建缓存，按需清理。"),
     ("go-build", "开发者工具缓存", "Go", "Go 编译缓存", "Library/Caches/go-build", true, true, "Go 编译产物缓存。"),
     // 3. 系统与应用缓存（兜底）
     ("chrome-cache", "系统与应用缓存", "浏览器", "Chrome 缓存", "Library/Caches/Google/Chrome", true, true, "网页缓存，不影响书签与登录。"),
     ("user-caches", "系统与应用缓存", "应用缓存", "用户应用缓存", "Library/Caches", false, false, "应用运行缓存，移入废纸篓可重建。"),
     ("user-logs", "系统与应用缓存", "应用日志", "用户应用日志", "Library/Logs", false, true, "应用运行日志，可安全移入废纸篓。"),
 ];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAssetEntry {
+    pub id: String,
+    pub name: String,
+    pub category: String,
+    pub path: String,
+    pub bytes: u64,
+    pub protected: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiAssetAuditReport {
+    pub protected_bytes: u64,
+    pub cleanable_bytes: u64,
+    pub total_bytes: u64,
+    pub items: Vec<AiAssetEntry>,
+}
 
 pub fn is_forbidden_asset_path(path: &Path) -> bool {
     let lower = path.to_string_lossy().to_lowercase();
@@ -67,8 +99,26 @@ pub fn is_forbidden_asset_path(path: &Path) -> bool {
     })
 }
 
-/// 全核并行扫描白名单候选（先收集唯一目标路径，再 rayon 并行统计体积与快照）
+pub fn is_user_protected_path(path: &Path, custom_protected: &[String]) -> bool {
+    let norm = path.to_string_lossy();
+    custom_protected.iter().any(|raw| {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty() { return false; }
+        norm == trimmed || norm.starts_with(&format!("{trimmed}/"))
+    })
+}
+
+/// 全核并行扫描白名单候选（兼容无自定义保护路径签名）
 pub fn scan_clean_candidates(home_root: &Path, cancelled: &Arc<AtomicBool>) -> Vec<PlanItem> {
+    scan_clean_candidates_with_protected(home_root, &[], cancelled)
+}
+
+/// 全核并行扫描白名单候选（叠加硬编码 AI 黑名单 + 用户自定义保护路径）
+pub fn scan_clean_candidates_with_protected(
+    home_root: &Path,
+    custom_protected: &[String],
+    cancelled: &Arc<AtomicBool>,
+) -> Vec<PlanItem> {
     let mut seen = HashSet::<PathBuf>::new();
     let mut jobs: Vec<CleanJob> = Vec::new();
 
@@ -79,13 +129,13 @@ pub fn scan_clean_candidates(home_root: &Path, cancelled: &Arc<AtomicBool>) -> V
         if meta.file_type().is_symlink() { continue; }
 
         if whole {
-            if !is_forbidden_asset_path(&target) && seen.insert(target.clone()) {
+            if !is_forbidden_asset_path(&target) && !is_user_protected_path(&target, custom_protected) && seen.insert(target.clone()) {
                 jobs.push((target, title.into(), id, group, cat, reason, def_sel, ""));
             }
         } else if let Ok(rd) = fs::read_dir(&target) {
             for entry in rd.flatten() {
                 let child = entry.path();
-                if is_forbidden_asset_path(&child) || !seen.insert(child.clone()) { continue; }
+                if is_forbidden_asset_path(&child) || is_user_protected_path(&child, custom_protected) || !seen.insert(child.clone()) { continue; }
                 if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
                 let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if id == "user-caches" && name.starts_with("com.apple.") { continue; }
@@ -122,7 +172,66 @@ pub fn scan_clean_candidates(home_root: &Path, cancelled: &Arc<AtomicBool>) -> V
     out
 }
 
+/// AI 资产只读体检：全景盘点受保护的模型权重/记忆库与可安全清理的 AI 缓存
+pub fn audit_ai_assets(home_root: &Path, cancelled: &Arc<AtomicBool>) -> AiAssetAuditReport {
+    let specs: &[(&str, &str, &str, &str, bool, &str)] = &[
+        ("ollama-models", "Ollama 本地模型权重", "本地大模型权重", ".ollama/models", true, "硬编码永久保护，不参与任何自动清理。"),
+        ("hf-hub", "HuggingFace 模型缓存", "本地大模型权重", ".cache/huggingface/hub", true, "硬编码永久保护，避免重复下载数十 GB 权重。"),
+        ("lmstudio-models", "LM Studio 模型权重", "本地大模型权重", ".lmstudio/models", true, "硬编码永久保护的本地模型权重目录。"),
+        ("lmstudio-cache-models", "LM Studio 历史模型", "本地大模型权重", ".cache/lm-studio/models", true, "硬编码永久保护的本地模型权重目录。"),
+        ("agy-brain", "Antigravity 对话与记忆", "Agent 记忆库", ".gemini/antigravity/brain", true, "对话、产物与知识库，永久受黑名单保护。"),
+        ("noos-store", "Noos 个人知识与外脑", "Agent 记忆库", ".local/share/noos", true, "个人认知底座，永久受黑名单保护。"),
+        ("claude-projects", "Claude Code 会话记录", "Agent 记忆库", ".claude/projects", true, "历史编码会话与上下文，受保护。"),
+        ("codex-home", "Codex CLI 配置与历史", "Agent 配置", ".codex", true, "Codex 配置与状态目录，核心资产受保护。"),
+        ("cursor-user", "Cursor 规则与工作区配置", "Agent 配置", "Library/Application Support/Cursor/User", true, "IDE 设置、快捷键与规则，受保护。"),
+        ("playwright-cache", "Playwright 浏览器内核", "可清理 AI 缓存", "Library/Caches/ms-playwright", false, "自动化测试浏览器内核，可在空间气泡按需清理。"),
+        ("puppeteer-cache", "Puppeteer 浏览器缓存", "可清理 AI 缓存", ".cache/puppeteer", false, "临时浏览器内核，可安全清理。"),
+        ("cursor-cache", "Cursor 渲染与编译缓存", "可清理 AI 缓存", "Library/Application Support/Cursor/Cache", false, "界面渲染缓存，可在空间气泡安全释放。"),
+        ("agy-cache", "Antigravity 渲染缓存", "可清理 AI 缓存", "Library/Application Support/Antigravity/Cache", false, "仅界面缓存，不触碰 brain 记忆库。"),
+        ("claude-cache", "Claude Desktop 渲染缓存", "可清理 AI 缓存", "Library/Application Support/Claude/Cache", false, "桌面客户端临时缓存，可安全释放。"),
+        ("ollama-logs", "Ollama 服务日志", "可清理 AI 缓存", ".ollama/logs", false, "服务运行日志，可安全释放。"),
+    ];
+
+    let mut items: Vec<AiAssetEntry> = specs
+        .par_iter()
+        .filter_map(|&(id, name, category, rel, protected, note)| {
+            if cancelled.load(Ordering::Relaxed) { return None; }
+            let p = home_root.join(rel);
+            if !p.exists() { return None; }
+            let bytes = measure_bytes(&p, cancelled);
+            if bytes == 0 { return None; }
+            Some(AiAssetEntry {
+                id: id.into(),
+                name: name.into(),
+                category: category.into(),
+                path: p.to_string_lossy().into_owned(),
+                bytes,
+                protected,
+                note: note.into(),
+            })
+        })
+        .collect();
+
+    items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    let protected_bytes = items.iter().filter(|i| i.protected).map(|i| i.bytes).sum();
+    let cleanable_bytes = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
+    AiAssetAuditReport {
+        protected_bytes,
+        cleanable_bytes,
+        total_bytes: protected_bytes + cleanable_bytes,
+        items,
+    }
+}
+
 pub fn execute_clean_item(item: &PlanItem, sandbox_trash: Option<&Path>) -> ExecutionItemResult {
+    execute_clean_item_with_protected(item, sandbox_trash, &[])
+}
+
+pub fn execute_clean_item_with_protected(
+    item: &PlanItem,
+    sandbox_trash: Option<&Path>,
+    custom_protected: &[String],
+) -> ExecutionItemResult {
     let mk = |status, bytes, msg: String| ExecutionItemResult {
         id: item.id.clone(), title: item.title.clone(), status, bytes, message: msg,
     };
@@ -133,6 +242,9 @@ pub fn execute_clean_item(item: &PlanItem, sandbox_trash: Option<&Path>) -> Exec
     let path = Path::new(raw);
     if is_forbidden_asset_path(path) {
         return mk(ItemStatus::Skipped, 0, "命中绝对保护黑名单，拒绝删除。".into());
+    }
+    if is_user_protected_path(path, custom_protected) {
+        return mk(ItemStatus::Skipped, 0, "命中用户自定义保护目录，拒绝删除。".into());
     }
     if let Some(ref snap) = item.snapshot {
         match verify_snapshot(snap) {
@@ -201,5 +313,32 @@ mod tests {
         let target = items.iter().find(|i| i.title.contains("Cursor")).unwrap();
         assert_eq!(execute_clean_item(target, Some(trash_dir.path())).status, ItemStatus::Success);
         assert!(!cursor.exists());
+    }
+
+    #[test]
+    fn custom_protected_paths_and_ai_audit_work() {
+        let home = tempdir().unwrap();
+        let uv = home.path().join("Library/Caches/uv");
+        fs::create_dir_all(&uv).unwrap();
+        fs::write(uv.join("pkg.whl"), vec![2u8; 4096]).unwrap();
+
+        let ollama_models = home.path().join(".ollama/models");
+        fs::create_dir_all(&ollama_models).unwrap();
+        fs::write(ollama_models.join("qwen.gguf"), vec![5u8; 8192]).unwrap();
+
+        let ollama_logs = home.path().join(".ollama/logs");
+        fs::create_dir_all(&ollama_logs).unwrap();
+        fs::write(ollama_logs.join("server.log"), vec![1u8; 2048]).unwrap();
+
+        let protected = vec![uv.to_string_lossy().into_owned()];
+        let items = scan_clean_candidates_with_protected(home.path(), &protected, &Arc::new(AtomicBool::new(false)));
+        assert!(!items.iter().any(|i| i.title.contains("uv")));
+        assert!(items.iter().any(|i| i.title.contains("Ollama")));
+
+        let audit = audit_ai_assets(home.path(), &Arc::new(AtomicBool::new(false)));
+        assert!(audit.protected_bytes >= 8192);
+        assert!(audit.cleanable_bytes >= 2048);
+        assert!(audit.items.iter().any(|i| i.id == "ollama-models" && i.protected));
+        assert!(audit.items.iter().any(|i| i.id == "ollama-logs" && !i.protected));
     }
 }

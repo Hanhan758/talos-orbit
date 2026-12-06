@@ -12,7 +12,7 @@
 
 **零 Python · 零 Bash · 零 Go 运行时依赖 · 单二进制 Rust 常驻引擎 · 120fps 原生 SwiftUI 图形仪表盘**
 
-[下载 v2.1.0 版本包](https://github.com/Hanhan758/talos-orbit/releases/latest) · [实机截图](#实机截图预览) · [性能实测](#性能实测) · [安全红线](#安全红线与事务底座) · [本地构建](#本地构建与安装)
+[下载 v2.2.0 版本包](https://github.com/Hanhan758/talos-orbit/releases/latest) · [Homebrew 一行安装](#安装与本地构建) · [实机截图](#实机截图预览) · [性能实测](#性能实测) · [安全红线](#安全红线与事务底座)
 
 </div>
 
@@ -72,7 +72,9 @@ AI 与智能体开发时代，Apple Silicon MacBook 面临四个高频痛点：
 
 TALOS Orbit 绝不做静默删除或黑箱操作，所有修改动作均受 Rust `crates/security` 强制约束：
 
-- **AI 资产硬编码黑名单**：永久跳过记忆库（`noos` / `sanctum` / `memory`）、对话记录（`brain` / `conversations` / `transcripts`）、Skills / Rules / MCP 配置、凭据密钥（`.ssh` / `.gnupg` / `.env` / `Keychains`）与本地大模型权重（Ollama / HuggingFace / LM Studio / `.gguf` / `.safetensors`）。
+- **AI 资产硬编码黑名单 + 用户自定义保护目录**：永久跳过记忆库（`noos` / `sanctum` / `memory`）、对话记录（`brain` / `conversations` / `transcripts`）、Skills / Rules / MCP 配置、凭据密钥（`.ssh` / `.gnupg` / `.env` / `Keychains`）与本地大模型权重（Ollama / HuggingFace / LM Studio / `.gguf` / `.safetensors`）；并支持在设置页添加自定义保护目录，在扫描与执行阶段双重跳过。
+- **AI 资产全景体检 & 孤立残留扫描**：支持只读盘点本机大模型权重、Agent 记忆库与可清理 AI 缓存占比；在「应用与端口 → 孤立残留」中保守高精度扫描历史已卸载应用的遗留目录与偏好设置。
+- **终端 `orbit` CLI 快捷体验**：通过 Homebrew 安装后自动注册 `orbit` 命令，支持 `orbit status`、`orbit clean --dry-run`、`orbit orphans --dry-run`、`orbit ai-audit`、`orbit ports`、`orbit tools` 及 `--json` 输出。
 - **签名计划 + 快照重验**：每次扫描签发 **HMAC-SHA256 签名计划**（1800 秒有效期）；执行前逐项重验 `dev / ino / size / mtime`，目标变化立即跳过。
 - **可恢复废纸篓 + 链式审计日志**：所有清理、卸载与构建产物均移入系统废纸篓（可在 Finder 恢复）；逐项写入链式 HMAC 审计日志（`~/Library/Application Support/TALOS Orbit/private/journals`），严禁异常后自动重放。
 - **7 天活跃项目与进程护栏**：代码仓构建产物雷达对最近 7 天内有修改的项目默认不勾选；端口雷达仅允许向当前用户非系统进程发送 `SIGTERM` 优雅退出。
@@ -94,11 +96,28 @@ TALOS Orbit.app (6.1 MB, arm64)
 
 ## 安装与本地构建
 
-### 方式 1：直接下载版本包（推荐）
-前往 [Releases](https://github.com/Hanhan758/talos-orbit/releases/latest) 下载 `TALOS-Orbit-2.1.0-arm64.zip`，解压后将 `TALOS Orbit.app` 拖入 `/Applications` 即可使用。
-*(注：当前版本使用本地 ad-hoc 签名，首次打开若提示未公证，可在「系统设置 → 隐私与安全性」中点击“仍要打开”，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/TALOS Orbit.app"`。)*
+### 方式 1：Homebrew Tap / Cask 一行安装与升级（推荐）
+直接通过仓库内置 Cask 安装桌面应用并自动注册终端命令 `orbit`：
 
-### 方式 2：从源码本地构建
+```bash
+# 一行安装（自动清理 quarantine 并链接 orbit CLI）
+brew tap Hanhan758/talos-orbit https://github.com/Hanhan758/talos-orbit && brew install --cask talos-orbit
+
+# 日常一行升级
+brew upgrade --cask talos-orbit
+
+# 终端快捷体验
+orbit status
+orbit ai-audit
+orbit clean --dry-run
+orbit orphans --dry-run
+```
+
+### 方式 2：直接下载 Release 版本包
+前往 [Releases](https://github.com/Hanhan758/talos-orbit/releases/latest) 下载 `TALOS-Orbit-2.2.0-arm64.zip`，解压后将 `TALOS Orbit.app` 拖入 `/Applications` 即可使用。
+*(注：当前版本使用本地 ad-hoc 签名，首次打开若提示未公证，可在「系统设置 → 隐私与安全性」中点击“仍要打开”，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/TALOS Orbit.app"`；使用 Homebrew Cask 安装会自动处理。)*
+
+### 方式 3：从源码本地构建与发版打包
 前置要求：macOS 14+（Apple Silicon）、Rust toolchain（`cargo`）、Swift 6+（Xcode Command Line Tools）。
 
 ```bash
@@ -107,6 +126,9 @@ cd engine && cargo test && cd ..
 
 # 2. 构建并安装到系统应用程序目录 /Applications/TALOS Orbit.app
 ./scripts/build-app.sh /Applications
+
+# 3. 生成 Release Zip 并自动回填 Casks/talos-orbit.rb 的 SHA256（支持可选 Apple 公证环境变量）
+./scripts/release-cask.sh
 ```
 
 ---

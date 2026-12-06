@@ -15,9 +15,9 @@ enum DiskSubMode: String, CaseIterable, Identifiable {
 }
 
 enum AppsSubTab: String, CaseIterable, Identifiable {
-    case uninstall, devTools, ports, startup, updates
+    case uninstall, orphans, devTools, ports, startup, updates
     var id: String { rawValue }
-    var title: String { switch self { case .uninstall: "应用卸载"; case .devTools: "开发工具"; case .ports: "端口与进程"; case .startup: "启动项"; case .updates: "更新中心" } }
+    var title: String { switch self { case .uninstall: "应用卸载"; case .orphans: "孤立残留"; case .devTools: "开发工具"; case .ports: "端口与进程"; case .startup: "启动项"; case .updates: "更新中心" } }
 }
 
 struct EngineErrorBody: Decodable { let code, message: String; let retryable: Bool? }
@@ -53,6 +53,10 @@ struct StartupListPayload: Decodable { let items: [StartupEntry] }
 struct DevPortEntry: Decodable, Identifiable { let id, processName, address, category, reason: String; let pid: UInt32; let port: UInt16; let memoryBytes: UInt64; let cpuPercent: Double; let manageable: Bool; let commandLine: String? }
 struct DevPortsPayload: Decodable { let ports: [DevPortEntry] }
 struct StopProcessResult: Decodable { let pid: UInt32; let ok: Bool; let message: String }
+
+struct AiAssetEntry: Decodable, Identifiable { let id, name, category, path, note: String; let bytes: UInt64; let protected: Bool }
+struct AiAssetAuditReport: Decodable { let protectedBytes, cleanableBytes, totalBytes: UInt64; let items: [AiAssetEntry] }
+struct UserSettingsPayload: Decodable { let customProtectedPaths: [String] }
 
 struct PlanItemMetadata: Decodable {
     let targetVersion, currentVersion, token, provider: String?

@@ -26,11 +26,17 @@ chmod +x "${APP_BUNDLE}/Contents/MacOS/TalosOrbit" \
 
 cp -R "${ROOT_DIR}/app/Resources/TalosBall" "${APP_BUNDLE}/Contents/Resources/"
 cp -R "${ROOT_DIR}/app/Resources/DevToolLogos" "${APP_BUNDLE}/Contents/Resources/"
+cp -R "${ROOT_DIR}/app/Resources/AppIcons" "${APP_BUNDLE}/Contents/Resources/"
 cp "${ROOT_DIR}/app/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/"
 cp "${ROOT_DIR}/app/Resources/theme.json" "${APP_BUNDLE}/Contents/Resources/"
 
-echo "==> 4. 执行本地 ad-hoc 签名"
-codesign --force --deep --sign - "${APP_BUNDLE}"
+if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
+    echo "==> 4. 使用 Developer ID 签名 (${APPLE_SIGN_IDENTITY})"
+    codesign --force --deep --options runtime --timestamp --sign "${APPLE_SIGN_IDENTITY}" "${APP_BUNDLE}"
+else
+    echo "==> 4. 执行本地 ad-hoc 签名（设置 APPLE_SIGN_IDENTITY 可切换正式 Developer ID 签名）"
+    codesign --force --deep --sign - "${APP_BUNDLE}"
+fi
 
 echo "==> 5. 校验包体结构（确认零 Python/Bash/Go 残留）"
 if find "${APP_BUNDLE}" -type f \( -name "*.py" -o -name "*.sh" \) | grep -q .; then

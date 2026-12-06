@@ -8,7 +8,7 @@ struct AppsView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Picker("", selection: $state.appsSubTab) { ForEach(AppsSubTab.allCases) { Text($0.title).tag($0) } }
-                    .pickerStyle(.segmented).frame(width: 420)
+                    .pickerStyle(.segmented).frame(width: 500)
                 Spacer()
                 switch state.appsSubTab {
                 case .uninstall:
@@ -21,6 +21,11 @@ struct AppsView: View {
                         Button("卸载 \(state.selectedAppPaths.count) 项") { state.prepareUninstallConfirm() }.buttonStyle(.borderedProminent).disabled(state.isExecutingMutation)
                     }
                     Button { state.loadInstalledApps() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.bordered)
+                case .orphans:
+                    if !state.selectedOrphanIds.isEmpty {
+                        Button("清理 \(state.selectedOrphanIds.count) 项残留") { state.openOrphansConfirm() }.buttonStyle(.borderedProminent).disabled(state.isExecutingMutation)
+                    }
+                    Button(state.isScanningOrphans ? "扫描中..." : "扫描孤立残留") { state.scanOrphans() }.buttonStyle(.bordered).disabled(state.isScanningOrphans)
                 case .devTools:
                     Button("检查全部更新") { state.appsSubTab = .updates; state.scanAppUpdates() }.buttonStyle(.borderedProminent)
                     Button { state.loadDevTools() } label: { Image(systemName: "arrow.clockwise") }.buttonStyle(.bordered)
@@ -37,6 +42,7 @@ struct AppsView: View {
 
             switch state.appsSubTab {
             case .uninstall: uninstallPane(t)
+            case .orphans: orphansPane(t)
             case .devTools: devToolsPane(t)
             case .ports: portsPane(t)
             case .startup: startupPane(t)
@@ -45,10 +51,76 @@ struct AppsView: View {
         }
         .onAppear { if state.installedApps.isEmpty { state.loadInstalledApps() } }
         .onChange(of: state.appsSubTab) { _, tab in
-            if tab == .devTools && state.devTools.isEmpty { state.loadDevTools() }
+            if tab == .orphans && state.orphansPlan == nil { state.scanOrphans() }
+            else if tab == .devTools && state.devTools.isEmpty { state.loadDevTools() }
             else if tab == .ports { state.loadDevPorts() }
             else if tab == .startup && state.startupEntries.isEmpty { state.loadStartupItems() }
             else if tab == .updates && state.updatesPlan == nil { state.scanAppUpdates() }
+        }
+    }
+
+    @ViewBuilder
+    private func orphansPane(_ t: TalosTheme) -> some View {
+        if state.isScanningOrphans {
+            TalosBallLoadingView(title: "正在比对 ~/Library 与已安装应用 Bundle ID...", isDark: state.isDarkMode, emotion: "40", ballSize: 156, theme: t).frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if let plan = state.orphansPlan {
+            if plan.items.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "checkmark.seal.fill").font(.system(size: 46)).foregroundStyle(Color(hex: 0x2EC4B6))
+                    Text("未检测到已卸载应用的孤立残留").font(.headline).foregroundStyle(t.textSecondary)
+                    Text("系统组件、已安装应用与 AI 敏感目录均已自动排除保护").font(.system(size: TalosTheme.typeLabelSm)).foregroundStyle(t.textTertiary)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            Text("发现 \(plan.items.count) 处疑似已卸载应用残留 · 合计 \(formatBytes(plan.totalBytes))")
+                                .font(.system(size: TalosTheme.typeLabelMd, weight: .semibold)).foregroundStyle(t.textSecondary)
+                            Spacer()
+                            Button("全选") { state.selectedOrphanIds = Set(plan.items.filter { !$0.protected }.map(\.id)) }.buttonStyle(.borderless).font(.system(size: TalosTheme.typeLabelSm))
+                            Button("清空选择") { state.selectedOrphanIds.removeAll() }.buttonStyle(.borderless).font(.system(size: TalosTheme.typeLabelSm))
+                        }
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12)], spacing: 12) {
+                            ForEach(plan.items) { item in
+                                let sel = state.selectedOrphanIds.contains(item.id)
+                                VStack(alignment: .leading, spacing: 8) {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: sel ? "checkmark.circle.fill" : "circle")
+                                            .foregroundStyle(sel ? t.accent : t.textTertiary)
+                                        Text(item.title)
+                                            .font(.system(size: TalosTheme.typeBodySm, weight: .semibold))
+                                            .foregroundStyle(t.textPrimary)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(formatBytes(item.bytes))
+                                            .font(.system(size: TalosTheme.typeLabelSm, weight: .bold).monospacedDigit())
+                                            .padding(.horizontal, 8).padding(.vertical, 2)
+                                            .background(t.sunken).foregroundStyle(t.textSecondary).clipShape(Capsule())
+                                    }
+                                    if let path = item.path {
+                                        Text(path)
+                                            .font(.system(size: 11, design: .monospaced))
+                                            .foregroundStyle(t.textTertiary)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                }
+                                .talosCard(t, padding: 14, border: sel ? t.accent : nil, lineWidth: sel ? 1.6 : 1)
+                                .onTapGesture {
+                                    guard !item.protected && !state.isExecutingMutation else { return }
+                                    if sel { state.selectedOrphanIds.remove(item.id) } else { state.selectedOrphanIds.insert(item.id) }
+                                }
+                                .help(item.reason ?? "")
+                            }
+                        }
+                    }.padding(22)
+                }
+            }
+        } else {
+            VStack(spacing: 14) {
+                Text("扫描过去直接拖入废纸篓卸载后遗留在 ~/Library 的孤立残留").foregroundStyle(t.textSecondary)
+                Button("开始扫描") { state.scanOrphans() }.buttonStyle(.borderedProminent)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 

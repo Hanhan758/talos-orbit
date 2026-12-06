@@ -40,7 +40,18 @@ struct TalosMacCareApp: App {
             MenuBarHUDView(state: state)
         } label: {
             let cpuText = state.status.map { "\(Int($0.cpu.usagePercent))%" } ?? ""
-            Label("Orbit \(cpuText)", systemImage: "gauge.with.dots.needle.33percent")
+            if state.useTalosBallMenuBarIcon, let mbImg = state.selectedIconVariant.menuBarIconImage {
+                HStack(spacing: 4) {
+                    Image(nsImage: mbImg)
+                        .renderingMode(.template)
+                    if !cpuText.isEmpty {
+                        Text(cpuText)
+                            .font(.system(size: 12, weight: .medium, design: .rounded).monospacedDigit())
+                    }
+                }
+            } else {
+                Label("Orbit \(cpuText)", systemImage: "gauge.with.dots.needle.33percent")
+            }
         }
         .menuBarExtraStyle(.window)
     }
