@@ -29,13 +29,14 @@ final class EngineClient: @unchecked Sendable {
 
     static let cachedEngineBinary: URL? = {
         let fm = FileManager.default
+        // 正式打包应用内优先信任同包签名二进制，防止被外部环境变量劫持
+        if let r = Bundle.main.resourceURL?.appendingPathComponent("Tools/talos-orbit-engine"), fm.isExecutableFile(atPath: r.path) { return r }
+        let sib = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/talos-orbit-engine")
+        if fm.isExecutableFile(atPath: sib.path) { return sib }
         let env = ProcessInfo.processInfo.environment
         if let path = env["TALOS_ORBIT_ENGINE_BIN"] ?? env["TALOS_CARE_ENGINE_BIN"], fm.isExecutableFile(atPath: path) {
             return URL(fileURLWithPath: path)
         }
-        if let r = Bundle.main.resourceURL?.appendingPathComponent("Tools/talos-orbit-engine"), fm.isExecutableFile(atPath: r.path) { return r }
-        let sib = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/talos-orbit-engine")
-        if fm.isExecutableFile(atPath: sib.path) { return sib }
         var dir = URL(fileURLWithPath: fm.currentDirectoryPath)
         for _ in 0..<5 {
             for p in ["release", "debug"] {

@@ -13,7 +13,7 @@ use talos_protocol::{
     now_iso8601, EngineResponse, ExecutionItemResult, ExecutionSummary, ItemStatus, PlanEffect,
     PlanItem, PlanKind, PlanPayload, ProgressEvent,
 };
-use talos_security::fs_guard::{ensure_private_dir, load_or_create_key};
+use talos_security::fs_guard::{ensure_private_dir, load_or_create_key, secure_read, secure_write};
 use talos_security::gate::MutationGate;
 use talos_security::journal::ExecutionJournal;
 use talos_security::plan_store::{PlanState, PlanStore, PLAN_TTL_SECS};
@@ -46,22 +46,41 @@ fn settings_path() -> PathBuf {
     state_root().join("user-settings.json")
 }
 fn load_user_settings() -> UserSettings {
-    fs::read_to_string(settings_path())
+    secure_read(&settings_path())
         .ok()
-        .and_then(|s| serde_json::from_str::<UserSettings>(&s).ok())
+        .and_then(|raw| serde_json::from_slice::<UserSettings>(&raw).ok())
         .unwrap_or_default()
 }
 fn save_user_settings(mut cfg: UserSettings) -> Result<UserSettings, String> {
     let root = ensure_private_dir(&state_root()).map_err(|e| e.to_string())?;
+    let home = home_dir();
     let mut seen = HashSet::new();
-    cfg.custom_protected_paths = cfg
-        .custom_protected_paths
-        .into_iter()
-        .map(|s| s.trim().trim_end_matches('/').to_string())
-        .filter(|s| !s.is_empty() && seen.insert(s.clone()))
-        .collect();
-    let body = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
-    fs::write(root.join("user-settings.json"), body).map_err(|e| e.to_string())?;
+    let mut cleaned = Vec::new();
+    for raw in cfg.custom_protected_paths {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty() || trimmed.bytes().any(|b| b < 32) { continue; }
+        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+            home.join(rest)
+        } else if trimmed == "~" {
+            home.clone()
+        } else {
+            PathBuf::from(trimmed)
+        };
+        if !expanded.is_absolute() {
+            return Err(format!("保护路径必须是绝对路径：{trimmed}"));
+        }
+        let normalized = fs::canonicalize(&expanded)
+            .unwrap_or(expanded)
+            .to_string_lossy()
+            .trim_end_matches('/')
+            .to_string();
+        if !normalized.is_empty() && seen.insert(normalized.to_lowercase()) {
+            cleaned.push(normalized);
+        }
+    }
+    cfg.custom_protected_paths = cleaned;
+    let body = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
+    secure_write(&root.join("user-settings.json"), &body).map_err(|e| e.to_string())?;
     Ok(cfg)
 }
 fn str_array(v: &Value, key: &str) -> Vec<String> {
@@ -316,7 +335,7 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
             PlanKind::Clean | PlanKind::DiskTrash | PlanKind::BuildArtifacts | PlanKind::Orphans => {
                 talos_cleaner::execute_clean_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths)
             }
-            PlanKind::Uninstall => talos_apps::execute_uninstall_item(item, sandbox_trash.as_deref()),
+            PlanKind::Uninstall => talos_apps::execute_uninstall_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths),
             PlanKind::AppUpdate => talos_apps::execute_update_item(item, cancel),
             PlanKind::StartupEnable | PlanKind::StartupDisable => talos_apps::execute_startup_item(item, cancel),
         };

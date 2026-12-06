@@ -125,6 +125,14 @@ pub fn trash_protection(path: &Path, root: &Path, home: Option<&Path>) -> (bool,
         }
     }
     if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) { return (true, Some("符号链接暂不直接移除。".into())); }
+    let lower = path.to_string_lossy().to_lowercase();
+    const AI_SENSITIVE: &[&str] = &[
+        "/noos", "/sanctum", "/.ollama/models", "/huggingface/hub", "/.lmstudio/models", "/lm-studio/models",
+        "/.gemini/antigravity/brain", "/.ssh", "/.gnupg", "/keychains",
+    ];
+    if AI_SENSITIVE.iter().any(|s| lower.ends_with(s) || lower.contains(&format!("{s}/"))) {
+        return (true, Some("AI 核心资产或凭据目录受硬编码保护。".into()));
+    }
     (false, None)
 }
 

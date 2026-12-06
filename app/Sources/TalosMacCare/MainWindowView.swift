@@ -481,7 +481,7 @@ struct SettingsView: View {
                         .frame(width: 44, height: 44)
                         .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("TALOS Orbit 2.2.0")
+                        Text("TALOS Orbit 2.2.1")
                             .font(.system(size: TalosTheme.typeTitleSm, weight: .bold))
                             .foregroundStyle(t.textPrimary)
                         Text("AI 时代开发者专属原生 Mac 管家 · SwiftUI + Rust 单二进制引擎 (arm64)")

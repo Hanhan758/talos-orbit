@@ -122,6 +122,11 @@ impl PlanStore {
             ));
         }
         let now = now_unix_secs();
+        if wrapper.payload.created_at_secs > now.saturating_add(60) {
+            return Err(SecurityError::InvalidPlan(
+                "计划签发时间异常超前，已拒绝执行；请重新扫描。".into(),
+            ));
+        }
         if now.saturating_sub(wrapper.payload.created_at_secs) > PLAN_TTL_SECS {
             return Err(SecurityError::InvalidPlan(
                 "计划已超过 30 分钟有效期；请重新扫描。".into(),

@@ -12,7 +12,7 @@
 
 **零 Python · 零 Bash · 零 Go 运行时依赖 · 单二进制 Rust 常驻引擎 · 120fps 原生 SwiftUI 图形仪表盘**
 
-[下载 v2.2.0 版本包](https://github.com/Hanhan758/talos-orbit/releases/latest) · [Homebrew 一行安装](#安装与本地构建) · [实机截图](#实机截图预览) · [性能实测](#性能实测) · [安全红线](#安全红线与事务底座)
+[下载 v2.2.1 版本包](https://github.com/Hanhan758/talos-orbit/releases/latest) · [Homebrew 一行安装](#安装与本地构建) · [实机截图](#实机截图预览) · [性能实测](#性能实测) · [安全红线](#安全红线与事务底座)
 
 </div>
 
@@ -114,7 +114,7 @@ orbit orphans --dry-run
 ```
 
 ### 方式 2：直接下载 Release 版本包
-前往 [Releases](https://github.com/Hanhan758/talos-orbit/releases/latest) 下载 `TALOS-Orbit-2.2.0-arm64.zip`，解压后将 `TALOS Orbit.app` 拖入 `/Applications` 即可使用。
+前往 [Releases](https://github.com/Hanhan758/talos-orbit/releases/latest) 下载 `TALOS-Orbit-2.2.1-arm64.zip`，解压后将 `TALOS Orbit.app` 拖入 `/Applications` 即可使用。
 *(注：当前版本使用本地 ad-hoc 签名，首次打开若提示未公证，可在「系统设置 → 隐私与安全性」中点击“仍要打开”，或在终端执行 `xattr -dr com.apple.quarantine "/Applications/TALOS Orbit.app"`；使用 Homebrew Cask 安装会自动处理。)*
 
 ### 方式 3：从源码本地构建与发版打包

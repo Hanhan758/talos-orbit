@@ -15,8 +15,21 @@ pub fn canonical_no_symlink(raw: &str) -> Result<PathBuf> {
         PathBuf::from(std::env::var("HOME").map_err(|_| SecurityError::InvalidPath("无法解析 HOME。".into()))?)
     } else { PathBuf::from(raw) };
     if !expanded.is_absolute() { return Err(SecurityError::InvalidPath("必须提供绝对路径。".into())); }
+    // 逐级校验路径每一层组件，拒绝中间路径符号链接（仅放行 macOS 根级 /var /tmp /etc 系统软链）
+    let mut cur = PathBuf::new();
+    for comp in expanded.components() {
+        cur.push(comp);
+        if cur == Path::new("/") { continue; }
+        let m = fs::symlink_metadata(&cur)?;
+        if m.file_type().is_symlink() {
+            let s = cur.to_string_lossy();
+            if !matches!(s.as_ref(), "/var" | "/tmp" | "/etc") {
+                return Err(SecurityError::InvalidPath(format!("路径包含符号链接：{s}")));
+            }
+        }
+    }
     let resolved = fs::canonicalize(&expanded)?;
-    if resolved != expanded && fs::symlink_metadata(&expanded)?.file_type().is_symlink() {
+    if fs::symlink_metadata(&expanded)?.file_type().is_symlink() {
         return Err(SecurityError::InvalidPath("目标路径是符号链接。".into()));
     }
     Ok(resolved)

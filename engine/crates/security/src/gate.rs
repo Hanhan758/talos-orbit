@@ -1,8 +1,9 @@
-use crate::fs_guard::{current_uid, ensure_private_dir, secure_read, secure_write};
+use crate::fs_guard::{create_exclusive_file, current_uid, ensure_private_dir, secure_read};
 use crate::{Result, SecurityError};
 use serde::{Deserialize, Serialize};
 use std::ffi::CString;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use talos_protocol::GateStatus;
@@ -47,7 +48,18 @@ impl MutationGate {
             }
         }
         let rec = GateRecord { uid: current_uid(), pid: std::process::id(), boot_uuid: now_boot, plan_id: plan_id.into(), job_id: job_id.into(), claimed_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) };
-        secure_write(&p, &serde_json::to_vec(&rec)?)?;
+        let encoded = serde_json::to_vec(&rec)?;
+        let mut lock_file = match create_exclusive_file(&p) {
+            Ok(f) => f,
+            Err(SecurityError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err(SecurityError::MutationBlocked("检测到并发修改竞争，已原子拦截。".into()));
+            }
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = lock_file.write_all(&encoded).and_then(|_| lock_file.sync_all()) {
+            let _ = fs::remove_file(&p);
+            return Err(SecurityError::Io(e));
+        }
         Ok(GateLease { path: p, plan_id: plan_id.into(), job_id: job_id.into(), released: false })
     }
 }
@@ -117,5 +129,26 @@ mod tests {
         assert!(gate.inspect().unwrap().locked && gate.claim("p2", "j2").is_err());
         lease.release().unwrap();
         assert!(!gate.inspect().unwrap().locked);
+    }
+
+    #[test]
+    fn canonical_no_symlink_rejects_intermediate_symlink_and_future_plan() {
+        use crate::fs_guard::canonical_no_symlink;
+        let dir = tempdir().unwrap();
+        let real_sub = dir.path().join("real");
+        fs::create_dir(&real_sub).unwrap();
+        let nested = real_sub.join("child.txt");
+        fs::write(&nested, b"ok").unwrap();
+        let link_dir = dir.path().join("evil_link");
+        std::os::unix::fs::symlink(&real_sub, &link_dir).unwrap();
+        let via_link = link_dir.join("child.txt");
+        assert!(canonical_no_symlink(via_link.to_str().unwrap()).is_err());
+
+        let priv_dir = dir.path().join("private");
+        let store = PlanStore::new(priv_dir.join("plans"), load_or_create_key(&priv_dir.join("hmac.key")).unwrap()).unwrap();
+        let mut plan = store.save_new(PlanKind::Clean, PlanEffect::Trash, vec![], json!({})).unwrap();
+        plan.created_at_secs = plan.created_at_secs.saturating_add(3600);
+        store.write_plan(&plan).unwrap();
+        assert!(store.load_ready(&plan.id).is_err());
     }
 }

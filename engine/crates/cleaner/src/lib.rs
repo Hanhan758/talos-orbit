@@ -99,12 +99,26 @@ pub fn is_forbidden_asset_path(path: &Path) -> bool {
     })
 }
 
+fn normalize_for_compare(path: &Path) -> String {
+    fs::canonicalize(path)
+        .unwrap_or_else(|_| path.to_path_buf())
+        .to_string_lossy()
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
 pub fn is_user_protected_path(path: &Path, custom_protected: &[String]) -> bool {
-    let norm = path.to_string_lossy();
+    let raw_norm = path.to_string_lossy().trim_end_matches('/').to_lowercase();
+    let canon_norm = normalize_for_compare(path);
     custom_protected.iter().any(|raw| {
         let trimmed = raw.trim().trim_end_matches('/');
         if trimmed.is_empty() { return false; }
-        norm == trimmed || norm.starts_with(&format!("{trimmed}/"))
+        let t_raw = trimmed.to_lowercase();
+        let t_canon = normalize_for_compare(Path::new(trimmed));
+        raw_norm == t_raw
+            || raw_norm.starts_with(&format!("{t_raw}/"))
+            || canon_norm == t_canon
+            || canon_norm.starts_with(&format!("{t_canon}/"))
     })
 }
 
@@ -240,18 +254,23 @@ pub fn execute_clean_item_with_protected(
     }
     let Some(ref raw) = item.path else { return mk(ItemStatus::Failed, 0, "缺少目标路径。".into()); };
     let path = Path::new(raw);
-    if is_forbidden_asset_path(path) {
+    if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return mk(ItemStatus::Skipped, 0, "目标为符号链接，已拒绝删除。".into());
+    }
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if is_forbidden_asset_path(path) || is_forbidden_asset_path(&canon) {
         return mk(ItemStatus::Skipped, 0, "命中绝对保护黑名单，拒绝删除。".into());
     }
-    if is_user_protected_path(path, custom_protected) {
+    if is_user_protected_path(path, custom_protected) || is_user_protected_path(&canon, custom_protected) {
         return mk(ItemStatus::Skipped, 0, "命中用户自定义保护目录，拒绝删除。".into());
     }
-    if let Some(ref snap) = item.snapshot {
-        match verify_snapshot(snap) {
-            Ok(true) => {}
-            Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
-            Err(e) => return mk(ItemStatus::Failed, 0, format!("快照校验失败：{e}")),
-        }
+    let Some(ref snap) = item.snapshot else {
+        return mk(ItemStatus::Skipped, 0, "缺少文件快照校验信息，已拒绝删除。".into());
+    };
+    match verify_snapshot(snap) {
+        Ok(true) => {}
+        Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
+        Err(e) => return mk(ItemStatus::Failed, 0, format!("快照校验失败：{e}")),
     }
     let res = match sandbox_trash {
         Some(dir) => fs::rename(path, dir.join(path.file_name().unwrap_or_default())).map_err(|e| e.to_string()),
@@ -340,5 +359,48 @@ mod tests {
         assert!(audit.cleanable_bytes >= 2048);
         assert!(audit.items.iter().any(|i| i.id == "ollama-models" && i.protected));
         assert!(audit.items.iter().any(|i| i.id == "ollama-logs" && !i.protected));
+    }
+
+    #[test]
+    fn execute_blocks_missing_snapshot_symlink_and_case_variant_protected() {
+        let dir = tempdir().unwrap();
+        let protected_dir = dir.path().join("KeepCase");
+        fs::create_dir_all(&protected_dir).unwrap();
+        let file = protected_dir.join("data.bin");
+        fs::write(&file, b"secret").unwrap();
+        let snap = capture_snapshot(&file).unwrap();
+
+        // 1. 大小写变体绕过自定义保护目录必须被拦截
+        let item_case = PlanItem {
+            id: "t1".into(), title: "case".into(), category: "c".into(), group: None,
+            path: Some(file.to_string_lossy().into_owned()), bytes: 6, protected: false,
+            selected_by_default: true, requires_admin: false, reason: None,
+            snapshot: Some(snap), metadata: json!({}),
+        };
+        let lower_protected = vec![protected_dir.to_string_lossy().to_lowercase()];
+        let r1 = execute_clean_item_with_protected(&item_case, None, &lower_protected);
+        assert_eq!(r1.status, ItemStatus::Skipped);
+        assert!(file.exists());
+
+        // 2. 缺少快照的伪造项必须被拒绝
+        let mut item_no_snap = item_case.clone();
+        item_no_snap.snapshot = None;
+        let r2 = execute_clean_item_with_protected(&item_no_snap, None, &[]);
+        assert_eq!(r2.status, ItemStatus::Skipped);
+        assert!(file.exists());
+
+        // 3. 符号链接目标必须被拒绝
+        let link = dir.path().join("evil-link");
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        let link_snap = capture_snapshot(&link).unwrap();
+        let item_link = PlanItem {
+            id: "t3".into(), title: "link".into(), category: "c".into(), group: None,
+            path: Some(link.to_string_lossy().into_owned()), bytes: 6, protected: false,
+            selected_by_default: true, requires_admin: false, reason: None,
+            snapshot: Some(link_snap), metadata: json!({}),
+        };
+        let r3 = execute_clean_item_with_protected(&item_link, None, &[]);
+        assert_eq!(r3.status, ItemStatus::Skipped);
+        assert!(link.symlink_metadata().is_ok());
     }
 }

@@ -164,20 +164,43 @@ pub fn build_uninstall_plan_items(home_root: &Path, app_paths: &[String], all_ap
 }
 
 pub fn execute_uninstall_item(item: &PlanItem, sandbox_trash: Option<&Path>) -> ExecutionItemResult {
+    execute_uninstall_item_with_protected(item, sandbox_trash, &[])
+}
+
+pub fn execute_uninstall_item_with_protected(
+    item: &PlanItem,
+    sandbox_trash: Option<&Path>,
+    custom_protected: &[String],
+) -> ExecutionItemResult {
     let mk = |status, bytes, msg: String| ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status, bytes, message: msg };
     if item.protected { return mk(ItemStatus::Skipped, 0, item.reason.clone().unwrap_or_else(|| "受保护项目，已跳过。".into())); }
     let Some(ref raw) = item.path else { return mk(ItemStatus::Failed, 0, "缺少路径。".into()); };
+    let path = Path::new(raw);
+    if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
+        return mk(ItemStatus::Skipped, 0, "目标为符号链接，已拒绝删除。".into());
+    }
+    let canon_lower = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().trim_end_matches('/').to_lowercase();
+    let raw_lower = raw.trim_end_matches('/').to_lowercase();
+    if custom_protected.iter().any(|cp| {
+        let t = cp.trim().trim_end_matches('/');
+        if t.is_empty() { return false; }
+        let tl = t.to_lowercase();
+        let tc = fs::canonicalize(t).unwrap_or_else(|_| PathBuf::from(t)).to_string_lossy().trim_end_matches('/').to_lowercase();
+        raw_lower == tl || raw_lower.starts_with(&format!("{tl}/")) || canon_lower == tc || canon_lower.starts_with(&format!("{tc}/"))
+    }) {
+        return mk(ItemStatus::Skipped, 0, "命中用户自定义保护目录，已拒绝删除。".into());
+    }
     if item.metadata.get("role").and_then(|v| v.as_str()) == Some("app_bundle") && running_executable_paths().iter().any(|e| e.starts_with(raw)) {
         return mk(ItemStatus::Skipped, 0, "应用正在运行中，已保护跳过。".into());
     }
-    if let Some(ref snap) = item.snapshot {
-        match verify_snapshot(snap) {
-            Ok(true) => {}
-            Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
-            Err(e) => return mk(ItemStatus::Failed, 0, format!("快照校验失败：{e}")),
-        }
+    let Some(ref snap) = item.snapshot else {
+        return mk(ItemStatus::Skipped, 0, "缺少文件快照校验信息，已拒绝删除。".into());
+    };
+    match verify_snapshot(snap) {
+        Ok(true) => {}
+        Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
+        Err(e) => return mk(ItemStatus::Failed, 0, format!("快照校验失败：{e}")),
     }
-    let path = Path::new(raw);
     let res = match sandbox_trash {
         Some(dir) => fs::rename(path, dir.join(path.file_name().unwrap_or_default())).map_err(|e| e.to_string()),
         None => trash::delete(path).map_err(|e| e.to_string()),
@@ -293,15 +316,19 @@ pub fn execute_update_item(item: &PlanItem, cancelled: &Arc<AtomicBool>) -> Exec
     let (Some(brew), Some(token)) = (find_brew(), item.metadata.get("token").and_then(|v| v.as_str())) else {
         return mk(ItemStatus::Failed, "缺少 Homebrew 或包标识。".into());
     };
-    if !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'@' | b'.' | b'/')) {
-        return mk(ItemStatus::Skipped, "包名包含非法字符，已拒绝。".into());
+    if token.is_empty()
+        || token.starts_with('-')
+        || token.contains("..")
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'@' | b'.' | b'/'))
+    {
+        return mk(ItemStatus::Skipped, "包名包含非法字符或选项前缀，已拒绝。".into());
     }
     let provider = item.metadata.get("provider").and_then(|v| v.as_str()).unwrap_or("homebrew-cask");
     let mut cmd = Command::new(brew);
     if provider == "homebrew-formula" {
-        cmd.args(["upgrade", token]);
+        cmd.args(["upgrade", "--", token]);
     } else {
-        cmd.args(["upgrade", "--cask", token]);
+        cmd.args(["upgrade", "--cask", "--", token]);
     }
     match run_supervised(&mut cmd, Duration::from_secs(300), cancelled) {
         Ok(SupervisedOutput::Finished(out)) if out.status.success() => mk(ItemStatus::Success, "Homebrew 更新完成。".into()),
@@ -354,6 +381,14 @@ pub fn execute_startup_item(item: &PlanItem, cancelled: &Arc<AtomicBool>) -> Exe
         return mk(ItemStatus::Skipped, "plist 文件已变化，已保护跳过。".into());
     }
     let Some(label) = item.metadata.get("label").and_then(|v| v.as_str()) else { return mk(ItemStatus::Failed, "缺少 Label。".into()); };
+    if label.is_empty()
+        || label.starts_with('-')
+        || label.starts_with("com.apple.")
+        || label.contains("..")
+        || !label.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return mk(ItemStatus::Skipped, "启动项 Label 不合法或属于系统保留域，已拒绝。".into());
+    }
     let enable = item.metadata.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
     let uid = current_uid();
     let mut cmd = Command::new("/bin/launchctl");
@@ -497,10 +532,14 @@ pub fn scan_orphan_remnants(home_root: &Path, custom_protected: &[String], cance
             if !looks_like_bundle_id(normalized) { continue; }
             if safe_prefixes.iter().any(|pref| normalized.starts_with(pref)) { continue; }
             if sensitive_words.iter().any(|w| normalized.contains(w)) { continue; }
-            let path_str = p.to_string_lossy();
+            let path_lower = p.to_string_lossy().trim_end_matches('/').to_lowercase();
+            let canon_lower = fs::canonicalize(&p).unwrap_or_else(|_| p.clone()).to_string_lossy().trim_end_matches('/').to_lowercase();
             if custom_protected.iter().any(|cp| {
                 let t = cp.trim().trim_end_matches('/');
-                !t.is_empty() && (path_str == t || path_str.starts_with(&format!("{t}/")))
+                if t.is_empty() { return false; }
+                let tl = t.to_lowercase();
+                let tc = fs::canonicalize(t).unwrap_or_else(|_| PathBuf::from(t)).to_string_lossy().trim_end_matches('/').to_lowercase();
+                path_lower == tl || path_lower.starts_with(&format!("{tl}/")) || canon_lower == tc || canon_lower.starts_with(&format!("{tc}/"))
             }) {
                 continue;
             }
@@ -604,5 +643,30 @@ mod tests {
         assert!(!orphans.iter().any(|i| i.title.contains("com.vendor.alive")));
         assert!(!orphans.iter().any(|i| i.title.contains("com.apple.Safari")));
         assert!(!orphans.iter().any(|i| i.title.contains("com.vendor.keepme")));
+    }
+
+    #[test]
+    fn brew_and_launchctl_reject_option_and_path_injection() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let bad_brew = PlanItem {
+            id: "u1".into(), title: "bad".into(), category: "c".into(), group: None, path: None,
+            bytes: 0, protected: false, selected_by_default: true, requires_admin: false, reason: None,
+            snapshot: None, metadata: json!({ "provider": "homebrew-formula", "token": "--HEAD" }),
+        };
+        assert_eq!(execute_update_item(&bad_brew, &cancel).status, ItemStatus::Skipped);
+
+        let bad_startup = PlanItem {
+            id: "s1".into(), title: "bad".into(), category: "c".into(), group: None, path: None,
+            bytes: 0, protected: false, selected_by_default: true, requires_admin: false, reason: None,
+            snapshot: None, metadata: json!({ "label": "com.apple.Finder", "enable": false }),
+        };
+        assert_eq!(execute_startup_item(&bad_startup, &cancel).status, ItemStatus::Skipped);
+
+        let bad_startup2 = PlanItem {
+            id: "s2".into(), title: "bad2".into(), category: "c".into(), group: None, path: None,
+            bytes: 0, protected: false, selected_by_default: true, requires_admin: false, reason: None,
+            snapshot: None, metadata: json!({ "label": "../evil", "enable": false }),
+        };
+        assert_eq!(execute_startup_item(&bad_startup2, &cancel).status, ItemStatus::Skipped);
     }
 }
