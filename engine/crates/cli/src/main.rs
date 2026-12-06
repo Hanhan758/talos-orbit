@@ -1,4 +1,4 @@
-//! TALOS Mac Care 单一 Rust 原生引擎入口（NDJSON 协议）
+//! TALOS Orbit 单一 Rust 原生引擎入口（NDJSON / 常驻 serve 协议）
 
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -19,11 +19,19 @@ use talos_security::plan_store::{PlanState, PlanStore, PLAN_TTL_SECS};
 static GLOBAL_CANCEL: AtomicBool = AtomicBool::new(false);
 extern "C" fn handle_signal(_: libc::c_int) { GLOBAL_CANCEL.store(true, Ordering::SeqCst); }
 
+fn env_or_legacy(new_key: &str, legacy_key: &str) -> Result<String, std::env::VarError> {
+    std::env::var(new_key).or_else(|_| std::env::var(legacy_key))
+}
 fn home_dir() -> PathBuf {
-    std::env::var("TALOS_CARE_HOME_OVERRIDE").or_else(|_| std::env::var("HOME")).map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/"))
+    env_or_legacy("TALOS_ORBIT_HOME_OVERRIDE", "TALOS_CARE_HOME_OVERRIDE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("/"))
 }
 fn state_root() -> PathBuf {
-    std::env::var("TALOS_CARE_STATE_DIR").map(PathBuf::from).unwrap_or_else(|_| home_dir().join("Library/Application Support/TALOS Orbit/private"))
+    env_or_legacy("TALOS_ORBIT_STATE_DIR", "TALOS_CARE_STATE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home_dir().join("Library/Application Support/TALOS Orbit/private"))
 }
 fn str_array(v: &Value, key: &str) -> Vec<String> {
     v.get(key).and_then(|a| a.as_array()).into_iter().flatten().filter_map(|s| s.as_str().map(String::from)).collect()
@@ -46,11 +54,17 @@ fn main() {
     }
     let op = std::env::args().nth(1).unwrap_or_else(|| "ping".into());
     let cancel = Arc::new(AtomicBool::new(false));
-    let cm = Arc::clone(&cancel);
-    std::thread::spawn(move || loop {
-        if GLOBAL_CANCEL.load(Ordering::SeqCst) { cm.store(true, Ordering::SeqCst); break; }
-        std::thread::sleep(Duration::from_millis(20));
-    });
+    let needs_signal_bridge = matches!(
+        op.as_str(),
+        "serve" | "watch-status" | "disk-scan" | "artifacts-plan" | "clean-plan" | "updates-plan" | "execute"
+    );
+    if needs_signal_bridge {
+        let cm = Arc::clone(&cancel);
+        std::thread::spawn(move || loop {
+            if GLOBAL_CANCEL.load(Ordering::SeqCst) { cm.store(true, Ordering::SeqCst); break; }
+            std::thread::sleep(Duration::from_millis(20));
+        });
+    }
 
     if op == "serve" {
         // 常驻 JSON-RPC NDJSON 守护模式：复用内核 StatusSampler 与 rayon 线程池，消除 fork/exec 与 AMFI 开销
@@ -200,7 +214,7 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
         Ok(j) => j, Err(e) => { let _ = lease.release(); return err("JOURNAL_INIT", e.to_string()); }
     };
 
-    let sandbox_trash = std::env::var("TALOS_CARE_SANDBOX_TRASH").ok().map(PathBuf::from);
+    let sandbox_trash = env_or_legacy("TALOS_ORBIT_SANDBOX_TRASH", "TALOS_CARE_SANDBOX_TRASH").ok().map(PathBuf::from);
     let (total, mut seq, mut results, mut was_cancelled) = (targets.len() as u64, 0u64, Vec::with_capacity(targets.len()), false);
 
     for (idx, item) in targets.iter().enumerate() {

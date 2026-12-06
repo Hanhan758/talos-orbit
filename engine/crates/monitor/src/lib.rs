@@ -117,6 +117,7 @@ pub struct StatusSampler {
     high_cpu_streak: u32,
     host_name: String,
     os_version: String,
+    cached_battery: Option<(Instant, BatteryMetric)>,
 }
 
 impl Default for StatusSampler {
@@ -143,13 +144,15 @@ impl StatusSampler {
             high_cpu_streak: 0,
             host_name: System::host_name().unwrap_or_else(|| "Mac".into()),
             os_version: System::long_os_version().unwrap_or_else(|| "macOS".into()),
+            cached_battery: None,
         }
     }
 
     pub fn sample(&mut self, ensure_delta_window: bool) -> SystemStatusSnapshot {
-        // 并行采集 IOKit 电池与 GPU，同时覆盖最短 CPU 采样窗口（无需额外白等 sleep）
+        // 电池健康/循环/电量变化极慢，20 秒内复用缓存减少 ioreg fork；GPU 每次并行刷新
+        let fresh_battery = self.cached_battery.as_ref().and_then(|(t, b)| (t.elapsed() < Duration::from_secs(20)).then(|| b.clone()));
         let (battery, gpu) = std::thread::scope(|s| {
-            let b = s.spawn(sample_macos_battery);
+            let b = fresh_battery.is_none().then(|| s.spawn(sample_macos_battery));
             let g = s.spawn(sample_macos_gpu);
             if ensure_delta_window {
                 let min_gap = Duration::from_millis(80);
@@ -157,8 +160,15 @@ impl StatusSampler {
                     std::thread::sleep(min_gap - self.last_sample_at.elapsed());
                 }
             }
-            (b.join().unwrap(), g.join().unwrap())
+            let bat = match b {
+                Some(handle) => handle.join().unwrap(),
+                None => fresh_battery.unwrap(),
+            };
+            (bat, g.join().unwrap())
         });
+        if self.cached_battery.as_ref().is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(20)) {
+            self.cached_battery = Some((Instant::now(), battery.clone()));
+        }
 
         let elapsed_secs = self.last_sample_at.elapsed().as_secs_f64().max(0.05);
         self.sys.refresh_cpu_usage();
@@ -238,9 +248,8 @@ impl StatusSampler {
             memory_bytes: p.memory(),
             exe_path: p.exe().map(|e| e.to_string_lossy().into_owned()),
         }).collect();
-        procs.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent).then_with(|| b.memory_bytes.cmp(&a.memory_bytes)));
-        let top_cpu_processes = procs.iter().take(10).cloned().collect();
-        procs.sort_by(|a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        let top_cpu_processes = top_k(&mut procs, 10, |a, b| b.cpu_percent.total_cmp(&a.cpu_percent).then_with(|| b.memory_bytes.cmp(&a.memory_bytes)));
+        let top_memory_processes = top_k(&mut procs, 10, |a, b| b.memory_bytes.cmp(&a.memory_bytes));
 
         SystemStatusSnapshot {
             sampled_at: now_iso8601(),
@@ -248,11 +257,23 @@ impl StatusSampler {
             os_version: self.os_version.clone(),
             cpu, gpu, memory, battery, disk, network, thermal,
             top_cpu_processes,
-            top_memory_processes: procs.into_iter().take(10).collect(),
+            top_memory_processes,
             high_cpu_alert: self.high_cpu_streak >= 2 || cpu_usage >= 90.0,
             warnings: Vec::new(),
         }
     }
+}
+
+fn top_k<F>(procs: &mut [ProcessEntry], k: usize, mut cmp: F) -> Vec<ProcessEntry>
+where
+    F: FnMut(&ProcessEntry, &ProcessEntry) -> std::cmp::Ordering,
+{
+    if procs.len() > k {
+        procs.select_nth_unstable_by(k, &mut cmp);
+    }
+    let count = procs.len().min(k);
+    procs[..count].sort_by(&mut cmp);
+    procs[..count].to_vec()
 }
 
 fn r1(v: f32) -> f32 { (v * 10.0).round() / 10.0 }
@@ -297,7 +318,7 @@ fn sample_macos_gpu() -> GpuMetric {
     }
 }
 
-fn kv_u64(t: &str, k: &str) -> Option<u64> { t.lines().find_map(|l| l.trim().strip_prefix(k)?.trim().split_whitespace().next()?.parse().ok()) }
+fn kv_u64(t: &str, k: &str) -> Option<u64> { t.lines().find_map(|l| l.trim().strip_prefix(k)?.split_whitespace().next()?.parse().ok()) }
 fn kv_bool(t: &str, k: &str) -> Option<bool> { t.lines().find_map(|l| { let v = l.trim().strip_prefix(k)?.trim(); if v.starts_with("Yes") || v.starts_with("true") { Some(true) } else if v.starts_with("No") || v.starts_with("false") { Some(false) } else { None } }) }
 fn inline_u64(t: &str, k: &str) -> Option<u64> { let r = &t[t.find(k)? + k.len()..]; r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok() }
 

@@ -9,8 +9,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, UNIX_EPOCH};
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use talos_protocol::{ExecutionItemResult, ItemStatus, PlanItem};
 use talos_security::fs_guard::{capture_snapshot, current_uid, verify_snapshot};
@@ -77,7 +77,7 @@ pub fn list_installed_apps(home_root: &Path) -> Vec<InstalledApp> {
         .par_iter()
         .filter_map(|p| inspect_app_bundle(p, &running_exes))
         .collect();
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.sort_by_key(|a| a.name.to_lowercase());
     apps
 }
 
@@ -105,7 +105,7 @@ fn inspect_app_bundle(path: &Path, running_exes: &HashSet<String>) -> Option<Ins
 
     Some(InstalledApp {
         id: format!("app:{bundle_id}"), name, bundle_id, version, path: path_str,
-        bytes: quick_dir_size(path), running, protected, protected_reason,
+        bytes: accurate_dir_size(path), running, protected, protected_reason,
     })
 }
 
@@ -147,7 +147,7 @@ pub fn build_uninstall_plan_items(home_root: &Path, app_paths: &[String], all_ap
                 let shared = fuzzy || other_bundles.iter().any(|b| nl == *b || b.starts_with(&format!("{nl}.")));
                 let protected = info.protected || shared;
                 let snap = capture_snapshot(&p).ok();
-                let bytes = if p.is_dir() { quick_dir_size(&p) } else { fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0) };
+                let bytes = if p.is_dir() { accurate_dir_size(&p) } else { fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0) };
                 items.push(PlanItem {
                     id: format!("uninstall-rem-{}-{}", info.bundle_id, snap.as_ref().map(|s| s.ino).unwrap_or(0)),
                     title: format!("{label} · {name}"), category: label.into(), group: Some(info.name.clone()),
@@ -210,7 +210,7 @@ pub fn scan_brew_cask_updates(cancelled: &Arc<AtomicBool>) -> (Vec<PlanItem>, Ve
             category: "桌面应用 (Cask)".into(), group: Some("桌面应用".into()), path: None, bytes: 0,
             protected: false, selected_by_default: false, requires_admin: false,
             reason: Some("由本机 Homebrew Cask 执行版本绑定更新。".into()), snapshot: None,
-            metadata: json!({ "provider": "homebrew-cask", "token": token }),
+            metadata: json!({ "provider": "homebrew-cask", "token": token, "currentVersion": cur, "targetVersion": tgt }),
         });
     }
 
@@ -224,7 +224,7 @@ pub fn scan_brew_cask_updates(cancelled: &Arc<AtomicBool>) -> (Vec<PlanItem>, Ve
             category: "编程工具 (Formula)".into(), group: Some("编程工具".into()), path: None, bytes: 0,
             protected: false, selected_by_default: false, requires_admin: false,
             reason: Some("由本机 Homebrew Formula 执行版本绑定升级。".into()), snapshot: None,
-            metadata: json!({ "provider": "homebrew-formula", "token": name }),
+            metadata: json!({ "provider": "homebrew-formula", "token": name, "currentVersion": cur, "targetVersion": tgt }),
         });
     }
     (items, Vec::new())
@@ -348,8 +348,10 @@ pub fn build_startup_plan_items(home_root: &Path, labels: &[String], enable: boo
 pub fn execute_startup_item(item: &PlanItem, cancelled: &Arc<AtomicBool>) -> ExecutionItemResult {
     let mk = |status, msg: String| ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status, bytes: 0, message: msg };
     if item.protected { return mk(ItemStatus::Skipped, "受保护启动项，已跳过。".into()); }
-    if let Some(ref snap) = item.snapshot {
-        if !matches!(verify_snapshot(snap), Ok(true)) { return mk(ItemStatus::Skipped, "plist 文件已变化，已保护跳过。".into()); }
+    if let Some(ref snap) = item.snapshot
+        && !matches!(verify_snapshot(snap), Ok(true))
+    {
+        return mk(ItemStatus::Skipped, "plist 文件已变化，已保护跳过。".into());
     }
     let Some(label) = item.metadata.get("label").and_then(|v| v.as_str()) else { return mk(ItemStatus::Failed, "缺少 Label。".into()); };
     let enable = item.metadata.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -390,19 +392,41 @@ fn running_executable_paths() -> HashSet<String> {
     sys.processes().values().filter_map(|p| p.exe().map(|e| e.to_string_lossy().into_owned())).collect()
 }
 
-fn quick_dir_size(path: &Path) -> u64 {
-    let (mut total, mut stack, mut count) = (0u64, vec![path.to_path_buf()], 0usize);
-    while let Some(cur) = stack.pop() {
-        if count > 4000 { break; }
-        if let Ok(rd) = fs::read_dir(&cur) {
-            for p in rd.flatten().map(|e| e.path()) {
-                count += 1;
-                if let Ok(m) = fs::symlink_metadata(&p) {
-                    if m.file_type().is_symlink() { continue; }
-                    if m.is_dir() { stack.push(p); } else { total = total.saturating_add(m.blocks().saturating_mul(512).max(m.len())); }
-                }
-            }
+fn app_size_cache() -> &'static Mutex<HashMap<(PathBuf, u64), u64>> {
+    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64), u64>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 真实目录物理块占用统计（无文件数截断 + 硬链接去重 + mtime 常驻缓存）
+fn accurate_dir_size(path: &Path) -> u64 {
+    let mtime = fs::symlink_metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let key = (path.to_path_buf(), mtime);
+    if mtime > 0
+        && let Ok(guard) = app_size_cache().lock()
+        && let Some(&cached) = guard.get(&key)
+    {
+        return cached;
+    }
+
+    let (mut total, mut seen) = (0u64, HashSet::<(u64, u64)>::new());
+    for entry in jwalk::WalkDir::new(path).skip_hidden(false).follow_links(false).parallelism(jwalk::Parallelism::Serial) {
+        if let Ok(m) = entry.and_then(|e| e.metadata())
+            && m.is_file()
+        {
+            if m.nlink() > 1 && !seen.insert((m.dev(), m.ino())) { continue; }
+            let blocks = m.blocks().saturating_mul(512);
+            total = total.saturating_add(if blocks > 0 { blocks } else { m.len() });
         }
+    }
+    if mtime > 0
+        && let Ok(mut guard) = app_size_cache().lock()
+    {
+        guard.insert(key, total);
     }
     total
 }
@@ -422,7 +446,7 @@ mod tests {
         fs::write(exact.join("a.bin"), b"1234").unwrap();
         let apps = list_installed_apps(home.path());
         let demo = apps.iter().find(|a| a.bundle_id == "com.example.demo").unwrap();
-        let items = build_uninstall_plan_items(home.path(), &[demo.path.clone()], &apps);
+        let items = build_uninstall_plan_items(home.path(), std::slice::from_ref(&demo.path), &apps);
         assert!(items.iter().any(|i| i.title.contains("应用本体")));
         assert!(items.iter().any(|i| i.title.contains("com.example.demo") && !i.protected));
     }

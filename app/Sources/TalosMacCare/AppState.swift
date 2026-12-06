@@ -7,7 +7,9 @@ final class AppState: ObservableObject {
     let engine = EngineClient()
 
     @Published var selectedPage: SidebarPage = .cockpit
-    @Published var isDarkMode: Bool = true
+    @Published var isDarkMode: Bool = UserDefaults.standard.object(forKey: "orbit.isDarkMode") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(isDarkMode, forKey: "orbit.isDarkMode") }
+    }
     var theme: TalosTheme { TalosTheme.load(isDark: isDarkMode) }
 
     @Published var gateStatus: GateStatus?
@@ -21,7 +23,12 @@ final class AppState: ObservableObject {
     @Published var txHistory: [Double] = []
     @Published var isWatchingStatus = false
     @Published var isRefreshingStatus = false
-    @Published var monitorIntervalMs = 2500
+    @Published var monitorIntervalMs: Int = {
+        let saved = UserDefaults.standard.integer(forKey: "orbit.monitorIntervalMs")
+        return (1000...15000).contains(saved) ? saved : 2500
+    }() {
+        didSet { UserDefaults.standard.set(monitorIntervalMs, forKey: "orbit.monitorIntervalMs") }
+    }
     @Published var processSortByCPU = true
 
     @Published var cleanPlan: PlanPayload?
@@ -212,10 +219,11 @@ final class AppState: ObservableObject {
         guard let plan = updatesPlan else { return }
         var map: [String: String] = [:]
         for item in plan.items where item.id.hasPrefix("brew-formula-") {
-            let name = String(item.id.dropFirst("brew-formula-".count))
-            if let arrow = item.title.range(of: "→ ") {
-                let ver = item.title[arrow.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: ") "))
+            let name = item.metadata?.token ?? String(item.id.dropFirst("brew-formula-".count))
+            if let ver = item.metadata?.targetVersion, !ver.isEmpty {
                 map[name] = ver
+            } else if let arrow = item.title.range(of: "→ ") {
+                map[name] = item.title[arrow.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: ") "))
             }
         }
         for i in devTools.indices {

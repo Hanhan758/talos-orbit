@@ -1,4 +1,4 @@
-//! TALOS Mac Care 安全与事务底座
+//! TALOS Orbit 安全与事务底座
 //!
 //! 职责：
 //! - 私有目录与文件安全读写（O_NOFOLLOW / 0700 / 0600 / fsync / 原子替换）
@@ -46,7 +46,7 @@ fn sort_json_value(value: &serde_json::Value) -> serde_json::Value {
     match value {
         serde_json::Value::Object(map) => {
             let mut entries: Vec<_> = map.iter().collect();
-            entries.sort_by(|(a, _), (b, _)| a.cmp(b));
+            entries.sort_by_key(|(a, _)| *a);
             let mut out = serde_json::Map::with_capacity(entries.len());
             for (k, v) in entries {
                 out.insert(k.clone(), sort_json_value(v));

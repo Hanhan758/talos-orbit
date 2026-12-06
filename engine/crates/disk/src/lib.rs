@@ -82,7 +82,19 @@ pub fn scan_directory(raw_path: &str, cancelled: &Arc<AtomicBool>) -> Result<Dis
 
 fn measure_dir(dir: &Path, root_dev: u64, cancelled: &Arc<AtomicBool>) -> (u64, u64, u64) {
     let (mut bytes, mut files, mut gaps, mut seen) = (0u64, 0u64, 0u64, HashSet::<(u64, u64)>::new());
-    for res in WalkDir::new(dir).skip_hidden(false).follow_links(false).parallelism(jwalk::Parallelism::Serial) {
+    let walker = WalkDir::new(dir)
+        .skip_hidden(false)
+        .follow_links(false)
+        .parallelism(jwalk::Parallelism::Serial)
+        .process_read_dir(move |_, _, _, children| {
+            // 在目录层级提前剪枝跨挂载点子目录，避免无意义递归外接卷/网络卷
+            for entry in children.iter_mut().flatten() {
+                if entry.file_type.is_dir() && entry.metadata().is_ok_and(|m| m.dev() != root_dev) {
+                    entry.read_children_path = None;
+                }
+            }
+        });
+    for res in walker {
         if cancelled.load(Ordering::Relaxed) { break; }
         match res.ok().and_then(|e| e.metadata().ok()) {
             Some(m) if m.dev() == root_dev && m.is_file() => {

@@ -54,9 +54,13 @@ struct DevPortEntry: Decodable, Identifiable { let id, processName, address, cat
 struct DevPortsPayload: Decodable { let ports: [DevPortEntry] }
 struct StopProcessResult: Decodable { let pid: UInt32; let ok: Bool; let message: String }
 
+struct PlanItemMetadata: Decodable {
+    let targetVersion, currentVersion, token, provider: String?
+}
 struct PlanItem: Decodable, Identifiable {
     let id, title, category: String; let group, path, reason: String?; let bytes: UInt64
     let protected, selectedByDefault, requiresAdmin: Bool
+    let metadata: PlanItemMetadata?
 }
 struct PlanPayload: Decodable, Identifiable {
     let planId, kind, effect: String; let expiresInSecs, totalBytes: UInt64; let items: [PlanItem]; let warnings: [String]

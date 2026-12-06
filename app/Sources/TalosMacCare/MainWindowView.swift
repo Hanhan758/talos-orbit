@@ -34,7 +34,7 @@ struct MainWindowView: View {
                                 .frame(width: 7, height: 7)
                                 .help(state.isWatchingStatus ? "实时遥测运行中" : "实时遥测已暂停")
                         }
-                        Text("v2.0 · Rust 原生")
+                        Text("v2.1 · Rust 常驻")
                             .font(.system(size: TalosTheme.typeLabelSm, weight: .medium))
                             .foregroundStyle(t.textTertiary)
                     }

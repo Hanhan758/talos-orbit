@@ -13,6 +13,7 @@ use talos_protocol::{ExecutionItemResult, ItemStatus, PlanItem};
 use talos_security::fs_guard::{capture_snapshot, verify_snapshot};
 
 type RuleTuple = (&'static str, &'static str, &'static str, &'static str, &'static str, bool, bool, &'static str);
+type CleanJob = (PathBuf, String, &'static str, &'static str, &'static str, &'static str, bool, &'static str);
 
 const FORBIDDEN_SEGMENTS: &[&str] = &[
     "noos", "sanctum", "memory", "brain", "conversations", "transcripts", "skills", "rules",
@@ -69,7 +70,7 @@ pub fn is_forbidden_asset_path(path: &Path) -> bool {
 /// 全核并行扫描白名单候选（先收集唯一目标路径，再 rayon 并行统计体积与快照）
 pub fn scan_clean_candidates(home_root: &Path, cancelled: &Arc<AtomicBool>) -> Vec<PlanItem> {
     let mut seen = HashSet::<PathBuf>::new();
-    let mut jobs: Vec<(PathBuf, String, &'static str, &'static str, &'static str, &'static str, bool, &'static str)> = Vec::new();
+    let mut jobs: Vec<CleanJob> = Vec::new();
 
     for &(id, group, cat, title, rel, whole, def_sel, reason) in RULES {
         if cancelled.load(Ordering::SeqCst) { break; }

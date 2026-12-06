@@ -15,6 +15,7 @@ use talos_security::fs_guard::capture_snapshot;
 const SEVEN_DAYS: Duration = Duration::from_secs(7 * 86400);
 const RULES: &[(&str, &str, Option<&str>)] = &[
     ("target", "Rust target", Some("Cargo.toml")),
+    (".build", "Swift .build", Some("Package.swift")),
     ("node_modules", "Node node_modules", Some("package.json")),
     (".venv", "Python .venv", None),
     ("venv", "Python venv", Some("pyproject.toml")),
@@ -33,7 +34,7 @@ pub fn scan_build_artifacts(home_root: &Path, custom_roots: &[String], cancelled
     let mut candidates: Vec<(PathBuf, PathBuf, &'static str, &'static str)> = Vec::new();
     let mut visited = HashSet::new();
     for root in roots {
-        collect_candidates(&root, 0, 5, &mut visited, &mut candidates, cancelled);
+        collect_candidates(&root, 0, 7, &mut visited, &mut candidates, cancelled);
     }
 
     let cutoff = SystemTime::now().checked_sub(SEVEN_DAYS).unwrap_or(SystemTime::UNIX_EPOCH);

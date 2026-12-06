@@ -27,10 +27,11 @@ pub fn ensure_private_dir(path: &Path) -> Result<PathBuf> {
     ancs.reverse();
     for anc in ancs {
         if anc.as_os_str().is_empty() || anc == Path::new("/") { continue; }
-        if let Ok(m) = fs::symlink_metadata(anc) {
-            if m.file_type().is_symlink() && !matches!(anc.to_string_lossy().as_ref(), "/var" | "/tmp" | "/etc") {
-                return Err(SecurityError::PermissionViolation(format!("私人目录含符号链接：{}", anc.display())));
-            }
+        if let Ok(m) = fs::symlink_metadata(anc)
+            && m.file_type().is_symlink()
+            && !matches!(anc.to_string_lossy().as_ref(), "/var" | "/tmp" | "/etc")
+        {
+            return Err(SecurityError::PermissionViolation(format!("私人目录含符号链接：{}", anc.display())));
         }
     }
     if !path.exists() { fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?; }
