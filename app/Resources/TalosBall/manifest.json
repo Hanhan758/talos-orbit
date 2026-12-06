@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "TalosBall",
+  "version": "0.3.0",
+  "sourceProject": "talos-ball",
+  "sourceCommit": "b406eeb20a1b1ae0084d4006e77cc74e28be009d",
+  "canonicalSource": "../../talos-ball/src/vendor/talos-ball-runtime",
+  "loadOrder": [
+    "rings.js",
+    "emotions.js",
+    "ball.js",
+    "engine.js"
+  ],
+  "scope": "Original runtime and SVG renderer in a local, isolated WebKit animation component.",
+  "sha256": {
+    "LICENSE": "cd25a8e1b00d05b2bb29d3a626599526db960b5bf3ba94fd726565b9bec7f8ea",
+    "LICENSE-COMMERCIAL.md": "0c9ce7fd2349fcda788702a5867d85546874e406dd42aeef0c944e53834d1d67",
+    "NOTICE.md": "549d6607c9dd13c9add2fa5faeccca488bd78cf30cac2b0b4d3dbcd8b45b721d",
+    "SOURCE_ATTRIBUTION.md": "26645c59ce53bcee9018a75aab7a27789f0b74b64fc0191620d737e339a3c5d2",
+    "ball.js": "a1ee362a7dc92f42b0403c726f08d4651839b1595cd11433fefd2f8a807ee757",
+    "emotions.js": "c938eb9601ba4b37c67e78fa0e4c1294d1882b498111600b83a8ebfe2aeb8d77",
+    "engine.js": "d43c5ff454dd8591664fb1204db657696c0e29be4b92cb52c3332a8d5e5aa854",
+    "rings.js": "7fd196046650b8273d87c9b85a899554d90f35c62d676eea1c681630e721ec20"
+  }
+}

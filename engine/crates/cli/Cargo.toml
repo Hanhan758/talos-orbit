@@ -1,0 +1,20 @@
+[package]
+name = "talos-orbit-engine"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "talos-orbit-engine"
+path = "src/main.rs"
+
+[dependencies]
+talos-protocol = { path = "../protocol" }
+talos-security = { path = "../security" }
+talos-monitor = { path = "../monitor" }
+talos-disk = { path = "../disk" }
+talos-cleaner = { path = "../cleaner" }
+talos-apps = { path = "../apps" }
+talos-runtime = { path = "../runtime" }
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
