@@ -7,12 +7,13 @@
 
 ![macOS 14+](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple)
 ![SwiftUI + Rust](https://img.shields.io/badge/Stack-SwiftUI%20%2B%20Rust-FF8A4C?style=flat-square&logo=rust)
-![Bundle Size](https://img.shields.io/badge/App%20Size-6.3%20MB-2EC4B6?style=flat-square)
+![Bundle Size](https://img.shields.io/badge/App%20Size-8.2%20MB-2EC4B6?style=flat-square)
+![Version](https://img.shields.io/badge/Release-v2.2.1-38B6FF?style=flat-square)
 ![License](https://img.shields.io/badge/License-Source--Available%20Non--Commercial-8F6BFF?style=flat-square)
 
-**零 Python · 零 Bash · 零 Go 运行时依赖 · 单二进制 Rust 常驻引擎 · 120fps 原生 SwiftUI 图形仪表盘**
+**零 Python · 零 Bash · 零 Go 运行时依赖 · 单二进制 Rust 常驻引擎 · 120fps 原生 SwiftUI 仪表盘 · 内置 `orbit` CLI**
 
-[下载 v2.2.1 版本包](https://github.com/Hanhan758/talos-orbit/releases/latest) · [Homebrew 一行安装](#安装与本地构建) · [实机截图](#实机截图预览) · [性能实测](#性能实测) · [安全红线](#安全红线与事务底座)
+[下载 v2.2.1 版本包](https://github.com/Hanhan758/talos-orbit/releases/latest) · [Homebrew 一行安装](#安装与本地构建) · [核心能力](#核心能力一览) · [实机截图](#实机截图预览) · [性能实测](#性能实测) · [安全红线](#安全红线与事务底座)
 
 </div>
 
@@ -26,7 +27,20 @@ AI 与智能体开发时代，Apple Silicon MacBook 面临四个高频痛点：
 3. **本地开发/Agent 端口与硬件负载不透明**：Apple Silicon CPU/GPU/内存/电池健康与失控的本地服务端口缺少一眼掌控的原生仪表盘；
 4. **传统清理工具臃肿、文字堆砌且依赖重**：Electron 动辄上百 MB 内存，脚本胶水层慢且不可控。
 
-**TALOS Orbit** 用 **SwiftUI + Rust 单二进制引擎**从零重写，彻底去掉长条形表格堆砌，以 **Sensei 弧形表盘 + DaisyDisk 旭日轮盘 + 60fps 物理引力彩色球 + Pearcleaner 大图标墙 + `TalosBall 0.3.0` 原生多状态动画** 打造 6.1 MB 的轻量级原生体验。
+**TALOS Orbit** 用 **SwiftUI + Rust 单二进制引擎**从零重写，彻底去掉长条形表格堆砌，以 **Sensei 弧形表盘 + DaisyDisk 旭日轮盘 + 60fps 物理引力彩色球 + 大图标卸载墙 + `TalosBall 0.3.0` 原生多状态动画** 打造 8.2 MB（压缩包 3.75 MB）的轻量级原生体验，同时提供 `orbit` 终端 CLI 与 Homebrew Cask 一行安装/升级。
+
+---
+
+## 核心能力一览
+
+| 模块 | 核心能力 |
+|---|---|
+| **驾驶舱与菜单栏 HUD** | Apple Silicon CPU/GPU/内存/磁盘/电池健康弧形表盘、实时示波器、Top 进程矩阵与共享遥测流的菜单栏迷你 HUD |
+| **空间气泡 & AI 资产体检** | 33 条 AI/开发者/容器/系统白名单规则（Cursor / Antigravity / Claude / Codex / Playwright / Ollama 日志 / LM Studio / Xcode DerivedData & CoreSimulator & iOS DeviceSupport / Docker 日志 / Cargo / npm / pnpm / Yarn / Bun / pip / uv / Go / CocoaPods / Gradle / Homebrew）；内置只读 **AI 资产全景体检**，清晰对比受保护模型权重/记忆库与可清理缓存占比 |
+| **磁盘旭日轮盘 & 构建产物雷达** | 交互式多层旭日扇区 + 圆形收集篮（物理块精确统计、硬链接去重、不跨挂载点）；自动扫描代码仓 `target/`、`node_modules/`、`.venv/`、`.build/`、`.next/`，7 天活跃项目默认不勾选 |
+| **应用卸载 & 孤立残留（Orphans）** | 大图标墙与体积彩色球双视图，自动保护共享数据与运行中应用；保守高精度扫描历史已卸载应用遗留在 `~/Library` 的反向域名残留（排除 Apple、TALOS 生态、SwiftPM、AI 资产与用户保护目录） |
+| **开发工具、端口与启动项** | 并行探测 15 项编程工具版本与管理来源、Homebrew Formula/Cask 统一更新；本地开发/Agent/MCP/Ollama 监听端口雷达（仅对当前用户非系统进程发送 `SIGTERM`）；当前用户域 LaunchAgent 启停 |
+| **内置 `orbit` 终端 CLI** | 通过 Homebrew 安装后自动注册 `orbit`，支持 `orbit status`、`orbit ai-audit`、`orbit clean --dry-run`、`orbit orphans --dry-run`、`orbit ports`、`orbit tools`，全部支持 `--json` 输出 |
 
 ---
 
@@ -70,13 +84,13 @@ AI 与智能体开发时代，Apple Silicon MacBook 面临四个高频痛点：
 
 ## 安全红线与事务底座
 
-TALOS Orbit 绝不做静默删除或黑箱操作，所有修改动作均受 Rust `crates/security` 强制约束：
+TALOS Orbit 绝不做静默删除或黑箱操作，所有修改动作均受 Rust `crates/security` 强制约束，并经 **17 项 Rust 安全回归单测**与 **7 项真机沙箱端到端攻防演练**验证：
 
-- **AI 资产硬编码黑名单 + 用户自定义保护目录**：永久跳过记忆库（`noos` / `sanctum` / `memory`）、对话记录（`brain` / `conversations` / `transcripts`）、Skills / Rules / MCP 配置、凭据密钥（`.ssh` / `.gnupg` / `.env` / `Keychains`）与本地大模型权重（Ollama / HuggingFace / LM Studio / `.gguf` / `.safetensors`）；并支持在设置页添加自定义保护目录，在扫描与执行阶段双重跳过。
-- **AI 资产全景体检 & 孤立残留扫描**：支持只读盘点本机大模型权重、Agent 记忆库与可清理 AI 缓存占比；在「应用与端口 → 孤立残留」中保守高精度扫描历史已卸载应用的遗留目录与偏好设置。
-- **终端 `orbit` CLI 快捷体验**：通过 Homebrew 安装后自动注册 `orbit` 命令，支持 `orbit status`、`orbit clean --dry-run`、`orbit orphans --dry-run`、`orbit ai-audit`、`orbit ports`、`orbit tools` 及 `--json` 输出。
-- **签名计划 + 快照重验**：每次扫描签发 **HMAC-SHA256 签名计划**（1800 秒有效期）；执行前逐项重验 `dev / ino / size / mtime`，目标变化立即跳过。
-- **可恢复废纸篓 + 链式审计日志**：所有清理、卸载与构建产物均移入系统废纸篓（可在 Finder 恢复）；逐项写入链式 HMAC 审计日志（`~/Library/Application Support/TALOS Orbit/private/journals`），严禁异常后自动重放。
+- **AI 资产硬编码黑名单 + APFS 大小写不敏感自定义保护**：永久跳过记忆库（`noos` / `sanctum` / `memory`）、对话记录（`brain` / `conversations` / `transcripts`）、Skills / Rules / MCP 配置、凭据密钥（`.ssh` / `.gnupg` / `.env` / `Keychains`）与本地大模型权重（Ollama / HuggingFace / LM Studio / `.gguf` / `.safetensors`）；设置页支持添加自定义保护目录（`0600` 原子持久化），在扫描与执行阶段基于 `canonicalize` + 大小写不敏感双重跳过。
+- **签名计划 + 快照重验 + 防重放**：每次扫描签发 **HMAC-SHA256 签名计划**（1800 秒有效期，同时拒绝未来异常时间戳）；执行前强制要求快照存在并逐项重验 `dev / ino / size / mtime`，目标变化或被替换为符号链接立即跳过；计划一经执行禁止重放。
+- **原子修改门禁 + 逐级符号链接拦截**：并发修改锁采用 `O_CREAT | O_EXCL | O_NOFOLLOW` 原子抢占，彻底消除 TOCTOU 竞态；路径校验逐级阻断中间目录符号链接越界（仅放行 macOS 根级 `/var` / `/tmp` / `/etc`）。
+- **命令参数注入防护 + 同包信任链**：Homebrew 更新拒绝 `-` 前缀包名并追加 `--` 选项终止符；`launchctl` 严格校验启动项 Label 字符集并拒绝 `com.apple.` 与 `..`；正式 `.app` 包内优先加载同包签名引擎二进制，防止外部环境变量劫持。
+- **可恢复废纸篓 + 链式审计日志**：所有清理、卸载、孤立残留与构建产物均移入系统废纸篓（可在 Finder 恢复）；私有状态目录严格 `0700`、密钥与链式 HMAC 审计日志严格 `0600`（`~/Library/Application Support/TALOS Orbit/private/journals`）。
 - **7 天活跃项目与进程护栏**：代码仓构建产物雷达对最近 7 天内有修改的项目默认不勾选；端口雷达仅允许向当前用户非系统进程发送 `SIGTERM` 优雅退出。
 
 ---
@@ -84,9 +98,9 @@ TALOS Orbit 绝不做静默删除或黑箱操作，所有修改动作均受 Rust
 ## 系统架构
 
 ```text
-TALOS Orbit.app (6.1 MB, arm64)
+TALOS Orbit.app (8.2 MB, arm64)
 ├── Contents/MacOS/TalosOrbit                   # SwiftUI + AppKit 原生薄壳 + MenuBarExtra 迷你 HUD
-├── Contents/Resources/Tools/talos-orbit-engine # 单一 Rust 原生引擎 (NDJSON / serve 常驻模式)
+├── Contents/Resources/Tools/talos-orbit-engine # 单一 Rust 原生引擎 (NDJSON / serve 常驻模式 + orbit CLI)
 ├── Contents/Resources/Tools/askpass            # 独立提权辅助程序
 ├── Contents/Resources/TalosBall/               # TalosBall 0.3.0 离线原 runtime
 └── Contents/Resources/DevToolLogos/            # 15 项开发工具高清离线官方 Logo
