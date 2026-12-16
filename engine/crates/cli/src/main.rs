@@ -1,5 +1,7 @@
 //! TALOS Orbit 单一 Rust 原生引擎入口（NDJSON / 常驻 serve 协议 + 终端 `orbit` CLI 快捷模式）
 
+mod receipts;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -201,7 +203,11 @@ fn main() {
         other => other,
     };
 
-    println!("{}", serde_json::to_string(&dispatch(mapped_op, &job_id, &payload, &cancel)).unwrap());
+    let response = dispatch(mapped_op, &job_id, &payload, &cancel);
+    println!("{}", serde_json::to_string(&response).unwrap());
+    // A one-shot mutation failure must also fail for shell callers. The serve
+    // protocol instead keeps running and returns the same ok=false envelope.
+    if mapped_op == "execute" && !response.ok { std::process::exit(1); }
 }
 
 fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> EngineResponse<Value> {
@@ -314,49 +320,102 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
 
     let cfg = load_user_settings();
     let sandbox_trash = env_or_legacy("TALOS_ORBIT_SANDBOX_TRASH", "TALOS_CARE_SANDBOX_TRASH").ok().map(PathBuf::from);
-    let (total, mut seq, mut results, mut was_cancelled) = (targets.len() as u64, 0u64, Vec::with_capacity(targets.len()), false);
-
-    for (idx, item) in targets.iter().enumerate() {
-        if cancel.load(Ordering::SeqCst) {
-            was_cancelled = true;
-            let rem: Vec<_> = targets[idx..].iter().map(|r| ExecutionItemResult {
-                id: r.id.clone(), title: r.title.clone(), status: ItemStatus::Cancelled, bytes: 0, message: "操作已取消。".into(),
-            }).collect();
-            let _ = journal.cancelled(&rem);
-            results.extend(rem);
-            break;
-        }
-        emit_progress(job_id, &mut seq, idx as u64, total, Some(item.title.clone()));
-        if let Err(e) = journal.intent(&item.id, &item.title) {
-            results.push(ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status: ItemStatus::Failed, bytes: 0, message: e.to_string() });
-            break;
-        }
-        let res = match plan.kind {
+    let (total, mut seq) = (targets.len() as u64, 0u64);
+    if let Some(first) = targets.first() {
+        emit_progress(job_id, &mut seq, 0, total, Some(first.title.clone()));
+    }
+    let batch = receipts::run_batch(&targets, &mut journal,
+        || cancel.load(Ordering::SeqCst),
+        |item| match plan.kind {
             PlanKind::Clean | PlanKind::DiskTrash | PlanKind::BuildArtifacts | PlanKind::Orphans => {
                 talos_cleaner::execute_clean_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths)
             }
             PlanKind::Uninstall => talos_apps::execute_uninstall_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths),
             PlanKind::AppUpdate => talos_apps::execute_update_item(item, cancel),
             PlanKind::StartupEnable | PlanKind::StartupDisable => talos_apps::execute_startup_item(item, cancel),
-        };
-        let _ = journal.result(&res);
-        results.push(res);
-        emit_progress(job_id, &mut seq, (idx + 1) as u64, total, Some(item.title.clone()));
+        },
+        |item| ExecutionItemResult { id: item.id.clone(), title: item.title.clone(),
+            status: ItemStatus::Cancelled, bytes: 0, message: "操作已取消。".into() },
+        |completed, item| emit_progress(job_id, &mut seq, completed as u64, total, Some(item.title.clone())),
+    );
+    let outcome = match batch {
+        Ok(outcome) => outcome,
+        Err(failure) => {
+            // Do not settle or release the gate. Running was durably written
+            // before execution, and load_ready forbids replay of that plan.
+            let mut results = failure.confirmed;
+            if let Some(observed) = &failure.observed {
+                let mut unconfirmed = observed.clone();
+                unconfirmed.status = ItemStatus::Partial;
+                unconfirmed.bytes = 0;
+                unconfirmed.message = "操作已尝试，执行回执无法确认；不要重复执行，请人工核对实际状态。".into();
+                results.push(unconfirmed);
+            }
+            let not_started = targets[failure.not_started_from..].iter().map(|item| item.id.clone()).collect();
+            return receipt_failure(op, job_id, failure.stage, failure.detail,
+                execution_summary(&plan.id, plan.kind, results, &journal), failure.observed, not_started);
+        }
+    };
+
+    let succeeded = outcome.results.iter().filter(|r| r.status == ItemStatus::Success).count();
+    let failed = outcome.results.iter().filter(|r| r.status == ItemStatus::Failed).count();
+    plan.state = if outcome.cancelled { PlanState::Cancelled } else if failed > 0 && succeeded == 0 { PlanState::Failed } else { PlanState::Completed };
+    plan.results = outcome.results;
+    let summary = execution_summary(&plan.id, plan.kind, plan.results.clone(), &journal);
+    if let Err((stage, detail)) = receipts::settle(
+        || store.write_plan(&plan).map_err(|e| e.to_string()),
+        || lease.release().map_err(|e| e.to_string()),
+    ) {
+        return receipt_failure(op, job_id, stage, detail, summary, None, vec![]);
     }
+    EngineResponse::success(op, Some(job_id.into()), json!(summary))
+}
 
+impl receipts::Receipts<PlanItem, ExecutionItemResult> for ExecutionJournal {
+    fn intent(&mut self, item: &PlanItem) -> Result<(), String> {
+        ExecutionJournal::intent(self, &item.id, &item.title).map_err(|e| e.to_string())
+    }
+    fn result(&mut self, result: &ExecutionItemResult) -> Result<(), String> {
+        ExecutionJournal::result(self, result).map_err(|e| e.to_string())
+    }
+    fn cancelled(&mut self, results: &[ExecutionItemResult]) -> Result<(), String> {
+        ExecutionJournal::cancelled(self, results).map_err(|e| e.to_string())
+    }
+}
+
+fn execution_summary(plan_id: &str, kind: PlanKind, results: Vec<ExecutionItemResult>, journal: &ExecutionJournal) -> ExecutionSummary {
     let count = |st: ItemStatus| results.iter().filter(|r| r.status == st).count();
-    let (succeeded, failed) = (count(ItemStatus::Success), count(ItemStatus::Failed));
-    plan.state = if was_cancelled { PlanState::Cancelled } else if failed > 0 && succeeded == 0 { PlanState::Failed } else { PlanState::Completed };
-    plan.results = results.clone();
-    let _ = store.write_plan(&plan);
-    let _ = lease.release();
-
-    EngineResponse::success(op, Some(job_id.into()), json!(ExecutionSummary {
-        plan_id: plan.id, kind: plan.kind,
+    ExecutionSummary {
+        plan_id: plan_id.into(), kind,
         reclaimed_bytes: results.iter().filter(|r| r.status == ItemStatus::Success).map(|r| r.bytes).sum(),
-        succeeded, skipped: count(ItemStatus::Skipped), failed, cancelled: count(ItemStatus::Cancelled), partial: count(ItemStatus::Partial),
+        succeeded: count(ItemStatus::Success), skipped: count(ItemStatus::Skipped), failed: count(ItemStatus::Failed),
+        cancelled: count(ItemStatus::Cancelled), partial: count(ItemStatus::Partial),
         results, journal_path: journal.path().to_string_lossy().into_owned(), replay_allowed: false,
-    }))
+    }
+}
+
+fn receipt_failure(op: &str, job_id: &str, stage: receipts::ReceiptStage, detail: String,
+    summary: ExecutionSummary, observed_result: Option<ExecutionItemResult>, not_started_ids: Vec<String>,
+) -> EngineResponse<Value> {
+    let message = match stage {
+        receipts::ReceiptStage::Result => "操作已尝试，但执行回执无法确认；已停止后续项目并保留执行锁。不要重复执行，请人工核对实际状态。",
+        receipts::ReceiptStage::FinalState => "逐项回执已写入，但计划终态无法确认；执行锁未释放。不要重复执行，请人工核对计划与日志。",
+        receipts::ReceiptStage::GateRelease => "结果已落盘，但执行锁无法确认释放；不要重复执行，请人工核对锁状态。",
+        _ => "执行记录无法确认；未启动剩余项目并保留执行锁。不要重复执行，请人工核对已有操作和日志。",
+    };
+    let mut response = EngineResponse::failure(op, Some(job_id.into()), stage.code(), format!("{message} 原因：{detail}"), false);
+    // Keep data decodable as ExecutionSummary for existing native clients,
+    // which decode their generic payload before inspecting ok=false.
+    let mut data = json!(summary);
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("observedResult".into(), json!(observed_result));
+        fields.insert("notStartedIds".into(), json!(not_started_ids));
+        fields.insert("receiptState".into(), json!(
+            if stage == receipts::ReceiptStage::GateRelease { "settled-gate-release-unconfirmed" } else { "unconfirmed" }
+        ));
+    }
+    response.data = Some(data);
+    response
 }
 
 fn emit_progress(job_id: &str, seq: &mut u64, completed: u64, total: u64, title: Option<String>) {
@@ -470,5 +529,33 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod execution_receipt_tests {
+    use super::*;
+
+    #[test]
+    fn failed_receipts_remain_non_retryable_and_native_client_decodable() {
+        for stage in [receipts::ReceiptStage::Intent, receipts::ReceiptStage::Result,
+            receipts::ReceiptStage::Cancelled, receipts::ReceiptStage::FinalState,
+            receipts::ReceiptStage::GateRelease] {
+            let summary = ExecutionSummary { plan_id: "fixture-plan".into(), kind: PlanKind::Clean,
+                results: vec![], succeeded: 0, skipped: 0, failed: 0, cancelled: 0, partial: 0,
+                reclaimed_bytes: 0, journal_path: "fixture-journal".into(), replay_allowed: false };
+            let response = receipt_failure("execute", "fixture-job", stage,
+                "synthetic persistence failure".into(), summary, None, vec!["not-started".into()]);
+            assert!(!response.ok);
+            let error = response.error.as_ref().unwrap();
+            assert_eq!(error.code, stage.code());
+            assert!(!error.retryable);
+            let encoded = serde_json::to_vec(&response).unwrap();
+            // The native app decodes data before looking at the error.
+            let decoded: EngineResponse<ExecutionSummary> = serde_json::from_slice(&encoded).unwrap();
+            assert!(!decoded.ok);
+            assert!(!decoded.data.unwrap().replay_allowed);
+            assert_eq!(response.data.as_ref().unwrap()["notStartedIds"], json!(["not-started"]));
+        }
     }
 }
