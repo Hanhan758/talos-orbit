@@ -168,6 +168,9 @@ final class AppState: ObservableObject {
     @Published var aiAudit: AiAssetAuditReport?
     @Published var isAuditingAi = false
     @Published var customProtectedPaths: [String] = []
+    @Published private(set) var savingProtection = false
+    @Published var growthPreferences: GrowthPreferences?
+    @Published var isUpdatingHistory = false
 
     var diskMode: DiskSubMode {
         if case .disk(let mode) = selectedPage { return mode }
@@ -238,7 +241,7 @@ final class AppState: ObservableObject {
             scanClean()
             loadInstalledApps()
             loadDevPorts()
-            loadDevTools()
+            loadGrowthPreferences()
         }
     }
 
@@ -257,7 +260,7 @@ final class AppState: ObservableObject {
     }
 
     private var canPresentConfirmation: Bool {
-        pendingConfirmPlan == nil && latestExecutionSummary == nil && !isExecutingMutation && gateStatus?.locked != true
+        pendingConfirmPlan == nil && latestExecutionSummary == nil && !savingProtection && !isExecutingMutation && gateStatus?.locked != true
     }
 
     func presentConfirmation(_ plan: PlanPayload, selection: Set<String>? = nil) {
@@ -358,9 +361,10 @@ final class AppState: ObservableObject {
     }
     func loadUserSettings() {
         Task {
-            if let cfg: UserSettingsPayload = try? await engine.run(operation: "settings-get") {
+            do {
+                let cfg: UserSettingsPayload = try await engine.run(operation: "settings-get")
                 customProtectedPaths = cfg.customProtectedPaths
-            }
+            } catch { bannerError = error.localizedDescription }
         }
     }
     func addCustomProtectedPath() {
@@ -379,10 +383,21 @@ final class AppState: ObservableObject {
         saveCustomProtectedPaths(customProtectedPaths.filter { $0 != path })
     }
     private func saveCustomProtectedPaths(_ paths: [String]) {
+        guard !savingProtection, !isExecutingMutation else { return }
+        let previous = customProtectedPaths
+        savingProtection = true
         Task {
+            defer { savingProtection = false }
             do {
-                let saved: UserSettingsPayload = try await engine.run(operation: "settings-save", payload: ["customProtectedPaths": paths])
+                let saved: UserSettingsPayload = try await engine.run(operation: "settings-save", payload: [
+                    "customProtectedPaths": paths, "expectedPaths": previous, "confirmEmpty": paths.isEmpty
+                ])
                 customProtectedPaths = saved.customProtectedPaths
+                let expected = paths.map { previous.contains($0) ? $0 : URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+                guard Set(saved.customProtectedPaths) == Set(expected) else {
+                    bannerError = "保护范围与提交不一致，请复核。"
+                    return
+                }
                 confirmationTicket = nil
                 pendingConfirmPlan = nil
                 pendingConfirmIds.removeAll()
@@ -395,7 +410,10 @@ final class AppState: ObservableObject {
                 if insights.job != nil { stopInsight() }
                 toastMessage = "已更新自定义保护路径，正在重新扫描安全白名单。"
                 scanClean()
-            } catch { bannerError = error.localizedDescription }
+            } catch {
+                bannerError = error.localizedDescription
+                loadUserSettings()
+            }
         }
     }
 
@@ -482,11 +500,11 @@ final class AppState: ObservableObject {
         }) else { return }
         prepareConfirm("startup-plan", payload: ["labels": [entry.label], "enable": enable])
     }
-    func stopDevProcess(pid: UInt32) {
+    func stopDevProcess(pid: UInt32, stopToken: String) {
         bannerError = nil
         Task {
             do {
-                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", payload: ["pid": Int(pid)])
+                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", payload: ["pid": Int(pid), "stopToken": stopToken])
                 toastMessage = res.message
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 loadDevPorts()

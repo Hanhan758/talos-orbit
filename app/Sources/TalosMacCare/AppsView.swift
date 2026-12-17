@@ -6,22 +6,26 @@ struct AppsView: View {
     private struct StopRequest: Equatable {
         let pid: UInt32
         let name: String
-        let ports: [UInt16]
+        let endpoints: [String]
+        let stopToken: String
 
         // 停止操作针对整个进程，核对范围必须覆盖搜索结果外的监听项。
         init?(pid: UInt32, entries: [DevPortEntry]) {
-            let listeners = entries.filter { $0.pid == pid }
-            guard let first = listeners.first,
-                  listeners.allSatisfy({ $0.manageable && $0.processName == first.processName }) else { return nil }
+            guard let group = PortProcess.groups(entries).first(where: { $0.id == pid }),
+                  group.manageable, let token = group.first.stopToken else { return nil }
             self.pid = pid
-            name = first.processName
-            ports = Set(listeners.map(\.port)).sorted()
+            name = group.first.processName
+            stopToken = token
+            endpoints = group.endpoints
         }
     }
 
     @ObservedObject var state: AppState
     @State private var showAppGrid = false
     @State private var portSearch = ""
+    @State private var applicationStatus: AppInventoryStatus?
+    @State private var startupStatus: AppInventoryStatus?
+    @State private var portStatus: AppInventoryStatus?
     @State private var pendingStop: StopRequest?
 
     private var t: TalosTheme { state.theme }
@@ -39,23 +43,9 @@ struct AppsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            OrbitPageHeader(title: state.selectedPage.sidebarItem.title, subtitle: summary, theme: t) {
-                if state.appsSubTab == .uninstall {
-                    TextField("搜索名称或 Bundle ID", text: $state.appSearchText)
-                        .textFieldStyle(.roundedBorder).frame(width: 184)
-                    Picker("应用视图", selection: appDisplay) {
-                        Label("列表", systemImage: "list.bullet").tag(AppDisplay.list)
-                        Label("图标", systemImage: "square.grid.2x2").tag(AppDisplay.grid)
-                        Label("气泡", systemImage: "bubbles.and.sparkles").tag(AppDisplay.bubbles)
-                    }
-                    .labelsHidden().labelStyle(.iconOnly).pickerStyle(.segmented).frame(width: 120)
-                }
-            }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 12)
-            toolbar.padding(.horizontal, 20).padding(.bottom, 12)
-
+            toolbar.padding(.horizontal, 20).padding(.vertical, 14)
             if isLoading {
-                TalosBallLoadingView(title: "", isDark: state.isDarkMode, ballSize: 156, theme: t)
+                TalosBallLoadingView(title: loadingTitle, isDark: state.isDarkMode, ballSize: 156, theme: t)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 switch state.appsSubTab {
@@ -98,32 +88,11 @@ struct AppsView: View {
                     state.bannerError = "进程、监听端口或管理权限已变化，请刷新后重新核对。"
                     return
                 }
-                state.stopDevProcess(pid: request.pid)
+                state.stopDevProcess(pid: request.pid, stopToken: request.stopToken)
             }
         } message: { request in
-            let ports = request.ports.map { String($0) }.joined(separator: "、")
-            Text("将向 \(request.name)（PID \(String(request.pid))）发送 SIGTERM。\n\n该进程当前已知的监听端口包括 \(ports)。进程退出会中断所有连接，未保存的工作可能丢失。")
-        }
-    }
-
-    private var summary: String {
-        if isLoading { return loadingTitle }
-        switch state.appsSubTab {
-        case .uninstall:
-            let note = state.appsBubbleMode ? "气泡按体积展示较大的应用" : "运行中和受保护的应用不可卸载"
-            return "共 \(state.installedApps.count) 个应用 · \(note)"
-        case .orphans:
-            guard let plan = state.orphansPlan else { return "检查已卸载应用留在资源库中的文件" }
-            return "发现 \(plan.items.count) 处疑似残留 · 合计 \(formatBytes(plan.totalBytes))"
-        case .devTools:
-            return "检测到 \(state.devTools.count) 个工具和运行时"
-        case .ports:
-            return "\(state.devPorts.count) 个监听项 · 仅可停止当前用户的非系统进程"
-        case .startup:
-            let enabled = state.startupEntries.filter(\.enabled).count
-            return "当前用户共 \(state.startupEntries.count) 项 · 已启用 \(enabled) 项"
-        case .updates:
-            return "检查 Homebrew 管理的桌面应用和命令行工具"
+            let ports = request.endpoints.joined(separator: "、")
+            Text("将向 \(request.name)（PID \(String(request.pid))）发送 SIGTERM。\n\n该进程当前监听 \(ports)。进程退出会中断所有连接，未保存的工作可能丢失。")
         }
     }
 
@@ -161,39 +130,61 @@ struct AppsView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             if state.appsSubTab == .ports {
+                let processes = PortProcess.groups(state.devPorts)
+                AppStatusPicker(unit: "个进程", statuses: processes.map(\.status),
+                                options: [.manageable, .locked], selection: $portStatus)
+                Label("\(state.devPorts.count) 个监听项", systemImage: "network")
+                    .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary)
+                Spacer()
                 TextField("搜索端口、进程或 PID", text: $portSearch)
-                    .textFieldStyle(.roundedBorder).frame(width: 232)
+                    .textFieldStyle(.roundedBorder).frame(width: 204)
             } else if state.selectedPage.sidebarItem == .apps(.devTools) {
                 Picker("开发工具", selection: $state.appsSubTab) {
-                    Text("开发工具").tag(AppsSubTab.devTools)
-                    Text("更新").tag(AppsSubTab.updates)
+                    Text("工具 \(state.devTools.count)").tag(AppsSubTab.devTools)
+                    Text(state.updatesPlan.map { "更新 \($0.items.count)" } ?? "更新").tag(AppsSubTab.updates)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                Spacer()
+                if state.appsSubTab == .devTools {
+                    Button("检查更新", systemImage: "arrow.down.circle") {
+                        if state.updatesPlan != nil { state.scanAppUpdates() }
+                        state.appsSubTab = .updates
+                    }.disabled(state.isScanningUpdates)
                 }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 192)
             } else {
                 Picker("应用管理", selection: $state.appsSubTab) {
                     Text("应用").tag(AppsSubTab.uninstall)
                     Text("卸载残留").tag(AppsSubTab.orphans)
                     Text("启动项").tag(AppsSubTab.startup)
+                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                if state.appsSubTab == .uninstall {
+                    AppStatusPicker(unit: "个应用", statuses: state.installedApps.map(AppInventoryStatus.app),
+                                    options: [.available, .running, .locked], selection: $applicationStatus)
+                    Spacer(minLength: 0)
+                    TextField("搜索名称或 Bundle ID", text: $state.appSearchText)
+                        .textFieldStyle(.roundedBorder).frame(minWidth: 115, idealWidth: 170, maxWidth: 188)
+                    Picker("应用视图", selection: appDisplay) {
+                        Label("列表", systemImage: "list.bullet").tag(AppDisplay.list)
+                        Label("图标", systemImage: "square.grid.2x2").tag(AppDisplay.grid)
+                        Label("气泡", systemImage: "bubbles.and.sparkles").tag(AppDisplay.bubbles)
+                    }.labelsHidden().labelStyle(.iconOnly).pickerStyle(.segmented).frame(width: 114)
+                } else {
+                    Spacer()
+                    if state.appsSubTab == .startup {
+                        AppStatusPicker(unit: "个启动项", statuses: state.startupEntries.map(AppInventoryStatus.startup),
+                                        options: [.enabled,.disabled,.missing], selection: $startupStatus)
+                    } else if let plan = state.orphansPlan, !plan.items.isEmpty {
+                        Label("\(plan.items.count) 处 · \(formatBytes(plan.totalBytes))", systemImage: "archivebox")
+                            .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary)
+                    }
                 }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 268)
-            }
-            Spacer()
-            if state.appsSubTab == .devTools {
-                Button("检查更新") {
-                    // 首次进入由 onChange 加载，已有结果时主动复查。
-                    if state.updatesPlan != nil { state.scanAppUpdates() }
-                    state.appsSubTab = .updates
-                }
-                .disabled(state.isScanningUpdates)
             }
             Button(action: refresh) {
                 Label(state.appsSubTab == .updates ? "检查更新" : "刷新", systemImage: "arrow.clockwise")
-            }
-            .disabled(isLoading).help(state.appsSubTab == .orphans ? "刷新卸载残留" : "刷新\(state.appsSubTab.title)")
-        }
-        .controlSize(.regular)
+                    .labelStyle(.iconOnly)
+            }.disabled(isLoading).help("刷新\(state.appsSubTab.title)")
+        }.controlSize(.regular)
     }
 
     // MARK: - 应用卸载
@@ -201,7 +192,8 @@ struct AppsView: View {
     @ViewBuilder private var uninstallPane: some View {
         let query = state.appSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
         let apps = state.installedApps.filter {
-            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.bundleId.localizedCaseInsensitiveContains(query)
+            (applicationStatus == nil || applicationStatus == AppInventoryStatus.app($0)) &&
+                (query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.bundleId.localizedCaseInsensitiveContains(query))
         }.sorted { $0.bytes > $1.bytes }
         // 搜索只影响展示。数字和确认计划都覆盖筛选前的完整选择。
         let chosen = state.installedApps.filter { state.selectedAppPaths.contains($0.path) && !$0.protected && !$0.running }
@@ -209,8 +201,8 @@ struct AppsView: View {
         let visible = state.appsBubbleMode ? Array(apps.prefix(InteractiveBubbleMapView.limit)) : apps
         let hiddenCount = chosen.count - visible.filter { state.selectedAppPaths.contains($0.path) }.count
         if apps.isEmpty {
-            emptyView(query.isEmpty ? "未读取到应用" : "没有匹配的应用",
-                      note: query.isEmpty ? "请刷新后重试。" : "试试其他应用名称或 Bundle ID。")
+            emptyView(state.installedApps.isEmpty ? "未读取到应用" : "没有匹配的应用",
+                      note: state.installedApps.isEmpty ? "请刷新后重试。" : "调整状态或搜索条件。")
         } else if state.appsBubbleMode {
             VStack(spacing: 12) {
                 InteractiveBubbleMapView(nodes: visible.map(appBubble), onTap: { node in
@@ -238,8 +230,12 @@ struct AppsView: View {
                     AppFileIconView(path: app.path, size: 40)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(app.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                        Text(app.running ? "运行中 · \(app.version)" : "版本 \(app.version)")
-                            .font(caption).foregroundStyle(t.textSecondary).lineLimit(1)
+                        HStack(spacing: 6) {
+                            if app.running {
+                                Label("运行中", systemImage: "play.fill").foregroundStyle(t.success)
+                            }
+                            Text(app.version)
+                        }.font(caption).foregroundStyle(t.textSecondary).lineLimit(1)
                     }
                     Spacer()
                     Text(formatBytes(app.bytes)).monospacedDigit()
@@ -281,7 +277,7 @@ struct AppsView: View {
     private func chooseButton(selected: Bool, locked: Bool, action: @escaping () -> Void) -> some View {
         Group {
             if locked {
-                Label("受保护", systemImage: "lock.fill").font(caption).foregroundStyle(t.textSecondary)
+                Image(systemName: "lock.fill").font(caption).foregroundStyle(t.textSecondary).accessibilityLabel("受保护")
             } else {
                 Button(action: action) {
                     Label(selected ? "已选" : "选择", systemImage: selected ? "checkmark" : "plus")
@@ -311,7 +307,9 @@ struct AppsView: View {
                 HStack(spacing: 8) {
                     Text(formatBytes(app.bytes)).monospacedDigit()
                     if locked {
-                        Label(app.running ? "运行中" : "已保护", systemImage: "lock.fill")
+                        Image(systemName: app.running ? "play.fill" : "lock.fill")
+                            .foregroundStyle(app.running ? t.success : t.textSecondary)
+                            .accessibilityLabel(app.running ? "运行中" : "已保护")
                     }
                 }
                 .font(caption).foregroundStyle(t.textSecondary)
@@ -440,59 +438,71 @@ struct AppsView: View {
 
     @ViewBuilder private var portsPane: some View {
         let query = portSearch.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ports = state.devPorts.filter {
-            query.isEmpty || $0.processName.localizedCaseInsensitiveContains(query)
-                || String($0.pid).contains(query) || "\($0.address):\($0.port)".contains(query)
+        let groups = PortProcess.groups(state.devPorts).filter {
+            (portStatus == nil || portStatus == $0.status) && $0.matches(query)
         }
-        if ports.isEmpty {
-            emptyView(query.isEmpty ? "未检测到监听端口" : "没有匹配的监听项",
-                      note: query.isEmpty ? "启动本地服务后可刷新列表。" : "试试其他端口、进程名或 PID。")
+        if groups.isEmpty {
+            emptyView(state.devPorts.isEmpty ? "未检测到监听端口" : "没有匹配的监听项",
+                      note: state.devPorts.isEmpty ? "启动本地服务后可刷新列表。" : "调整状态或搜索条件。")
         } else {
-            rows(ports) { item in
+            rows(groups) { process in
+                let item = process.first
                 HStack(spacing: 12) {
                     if let tool = state.devTools.first(where: { $0.id == "tool:" + item.processName.lowercased() }) {
                         DevToolLogoView(toolId: tool.id, fallbackSymbol: "network", fallbackColor: t.viz(3), theme: t)
                     } else {
-                        rowSymbol(item.manageable ? "network" : "shield", slot: item.manageable ? 3 : 2)
+                        OrbitRowBadge(icon: process.status.icon, color: process.status.tint)
                     }
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 5) {
                         Text(item.processName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                         Text("PID \(String(item.pid)) · \(formatBytes(item.memoryBytes)) · \(item.category)")
-                            .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary)
+                            .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary).lineLimit(1)
                     }
-                    Spacer()
-                    Text("\(item.address):\(String(item.port))")
-                        .font(.system(size: TalosTheme.typeBodySm, design: .monospaced))
-                        .lineLimit(1).truncationMode(.middle)
+                    Spacer(minLength: 4)
+                    VStack(alignment: .trailing, spacing: 3) {
+                        ForEach(process.listeners) { listener in
+                            HStack(spacing: 6) {
+                                Text(listener.addressTitle).lineLimit(1).truncationMode(.middle).foregroundStyle(t.textSecondary)
+                                Text(String(listener.port)).fontWeight(.medium)
+                                    .foregroundStyle(t.viz(3)).padding(.horizontal, 7).padding(.vertical, 3)
+                                    .background(t.viz(3).opacity(0.09), in: Capsule())
+                            }
+                            .font(.system(size: TalosTheme.typeBodySm, design: .monospaced))
+                            .help("\(listener.endpointTitle)\n\(listener.reason)")
+                        }
+                    }
                     Group {
-                        if item.manageable {
+                        if process.manageable {
                             Button {
                                 guard let request = StopRequest(pid: item.pid, entries: state.devPorts),
-                                      request.name == item.processName, request.ports.contains(item.port) else {
+                                      request.name == item.processName, request.stopToken == item.stopToken,
+                                      request.endpoints == process.endpoints else {
                                     state.bannerError = "监听项已变化，请刷新后重新核对。"
                                     return
                                 }
                                 pendingStop = request
                             } label: {
-                                Label("停止…", systemImage: "stop")
+                                Label("停止…", systemImage: "stop.circle")
                             }
                             .buttonStyle(.bordered).disabled(readOnly)
+                            .help("核对该进程的全部监听端口")
                         } else {
-                            Label("已保护", systemImage: "lock.fill").font(caption).foregroundStyle(t.textSecondary)
+                            Image(systemName: "lock.fill").font(caption).foregroundStyle(t.textSecondary)
+                                .accessibilityLabel("已保护").help(item.reason)
                         }
-                    }
-                    .frame(width: 84, alignment: .trailing)
+                    }.frame(width: 84, alignment: .trailing)
                 }
-                .help("\(item.processName) · \(item.address):\(item.port)\n\(item.reason)")
             }
         }
     }
 
     @ViewBuilder private var startupPane: some View {
-        if state.startupEntries.isEmpty {
-            emptyView("没有检测到启动项", note: "此处只列出当前用户的 LaunchAgent。")
+        let entries = state.startupEntries.filter { startupStatus == nil || startupStatus == AppInventoryStatus.startup($0) }
+        if entries.isEmpty {
+            emptyView(state.startupEntries.isEmpty ? "没有检测到启动项" : "没有匹配的启动项",
+                      note: state.startupEntries.isEmpty ? "仅列出当前用户的 LaunchAgent。" : "调整状态筛选。")
         } else {
-            rows(state.startupEntries) { entry in
+            rows(entries) { entry in
                 HStack(spacing: 12) {
                     if let app = state.installedApps.first(where: { entry.label == $0.bundleId || entry.label.hasPrefix($0.bundleId + ".") }) {
                         AppFileIconView(path: app.path, size: 40)
@@ -506,10 +516,7 @@ struct AppsView: View {
                         Text(entry.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                     }
                     Spacer()
-                    if entry.programExists {
-                        Label(entry.enabled ? "已启用" : "已停用", systemImage: entry.enabled ? "checkmark.circle" : "pause.circle")
-                            .font(caption).foregroundStyle(entry.enabled ? t.success : t.textSecondary)
-                    } else {
+                    if !entry.programExists {
                         Label("程序缺失", systemImage: "exclamationmark.triangle").font(caption).foregroundStyle(t.attention)
                     }
                     Group {
@@ -520,7 +527,9 @@ struct AppsView: View {
                             ))
                             .toggleStyle(.switch).labelsHidden().tint(t.accent).disabled(readOnly)
                         } else {
-                            Label("已保护", systemImage: "lock.fill").font(caption).foregroundStyle(t.textSecondary)
+                            Label(entry.enabled ? "已启用" : "已停用", systemImage: "lock.fill")
+                                .font(caption).foregroundStyle(entry.enabled ? t.success : t.textSecondary)
+                                .accessibilityLabel(entry.enabled ? "受保护，已启用" : "受保护，已停用")
                         }
                     }
                     .frame(width: 84, alignment: .trailing)

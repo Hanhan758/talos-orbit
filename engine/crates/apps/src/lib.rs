@@ -16,6 +16,11 @@ use talos_protocol::{ExecutionItemResult, ItemStatus, PlanItem};
 use talos_security::fs_guard::{capture_snapshot, current_uid, verify_snapshot};
 use talos_security::supervisor::{run_supervised, SupervisedOutput};
 use talos_security::protection;
+mod uninstall;
+pub use uninstall::{execute_uninstall_grouped,validate_uninstall_selection};
+mod commands;
+pub use commands::{execute_update_checked,execute_update_item};
+use commands::{find_brew,trusted_tool,tool_version,brew_command};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -83,7 +88,8 @@ pub fn list_installed_apps(home_root: &Path) -> Vec<InstalledApp> {
 }
 
 fn inspect_app_bundle(path: &Path, running_exes: &HashSet<String>) -> Option<InstalledApp> {
-    let dict = plist::Value::from_file(path.join("Contents/Info.plist")).ok()?.into_dictionary()?;
+    let plist_path = talos_security::fs_guard::canonical_no_symlink(path.join("Contents/Info.plist").to_str()?).ok()?;
+    let dict = plist::Value::from_file(plist_path).ok()?.into_dictionary()?;
     let bundle_id = dict.get("CFBundleIdentifier")?.as_string()?.trim().to_string();
     if bundle_id.is_empty() { return None; }
     let name = dict.get("CFBundleDisplayName").or_else(|| dict.get("CFBundleName")).and_then(|v| v.as_string())
@@ -105,7 +111,7 @@ fn inspect_app_bundle(path: &Path, running_exes: &HashSet<String>) -> Option<Ins
     };
 
     Some(InstalledApp {
-        id: format!("app:{bundle_id}"), name, bundle_id, version, path: path_str,
+        id: format!("app:{bundle_id}:{path_str}"), name, bundle_id, version, path: path_str,
         bytes: accurate_dir_size(path), running, protected, protected_reason,
     })
 }
@@ -129,15 +135,19 @@ pub fn build_uninstall_plan_items_with_protected(home_root: &Path, app_paths: &[
         let app_path = PathBuf::from(raw);
         if !all_apps.iter().any(|a| a.path == *raw) { continue; }
         let Some(info) = inspect_app_bundle(&app_path, &running_exes) else { continue };
+        if !all_apps.iter().any(|a|a.path==*raw && a.bundle_id==info.bundle_id) {continue}
+        let app_id=uninstall::bundle_key(&app_path,&info.bundle_id);
+        let plist_snap=capture_snapshot(&app_path.join("Contents/Info.plist")).ok();
+        let conflict=all_apps.iter().any(|a|a.path!=*raw && a.bundle_id.eq_ignore_ascii_case(&info.bundle_id));
         if seen.insert(app_path.clone()) {
             items.push(PlanItem {
-                id: format!("uninstall-app-{}", info.bundle_id),
+                id: app_id.clone(),
                 title: format!("应用本体 · {}", info.name),
                 category: "应用".into(), group: Some(info.name.clone()), path: Some(info.path.clone()),
                 bytes: info.bytes, protected: info.protected, selected_by_default: !info.protected, requires_admin: false,
                 reason: info.protected_reason.clone().or_else(|| Some("应用本体移入废纸篓，可在 Finder 恢复。".into())),
                 snapshot: capture_snapshot(&app_path).ok(),
-                metadata: json!({ "bundleId": info.bundle_id, "role": "app_bundle" }),
+                metadata: json!({ "bundleId": info.bundle_id, "role": "app_bundle", "ownerPath": raw, "ownerId":app_id,"ownerPlist":plist_snap,"conflict":conflict }),
             });
         }
         let target_l = info.bundle_id.to_lowercase();
@@ -150,18 +160,18 @@ pub fn build_uninstall_plan_items_with_protected(home_root: &Path, app_paths: &[
                 let exact = nl == target_l || nl == format!("{target_l}.plist") || nl == format!("{target_l}.savedstate");
                 let fuzzy = !exact && vendor.len() >= 6 && nl.starts_with(&format!("{vendor}.")) && nl.contains(&info.name.to_lowercase());
                 if (!exact && !fuzzy) || !seen.insert(p.clone()) { continue; }
-                let shared = fuzzy || other_bundles.iter().any(|b| nl == *b || b.starts_with(&format!("{nl}.")));
+                let shared = fuzzy || conflict || other_bundles.iter().any(|b| uninstall::related(b,&target_l));
                 let protected = info.protected || shared;
                 let snap = capture_snapshot(&p).ok();
                 let bytes = if p.is_dir() { accurate_dir_size(&p) } else { fs::symlink_metadata(&p).map(|m| m.len()).unwrap_or(0) };
                 items.push(PlanItem {
-                    id: format!("uninstall-rem-{}-{}", info.bundle_id, snap.as_ref().map(|s| s.ino).unwrap_or(0)),
+                    id: format!("uninstall-rem-{}",uninstall::bundle_key(&p,&info.bundle_id)),
                     title: format!("{label} · {name}"), category: label.into(), group: Some(info.name.clone()),
                     path: Some(p.to_string_lossy().into_owned()), bytes, protected, selected_by_default: !protected, requires_admin: false,
                     reason: if info.protected { info.protected_reason.clone() }
                         else if shared { Some("疑似与其他应用共享或归属不明确，已自动保护保留。".into()) }
                         else { Some(format!("精确匹配 Bundle ID ({})，移入废纸篓可恢复。", info.bundle_id)) },
-                    snapshot: snap, metadata: json!({ "bundleId": info.bundle_id, "role": "remnant" }),
+                    snapshot: snap, metadata: json!({ "bundleId": info.bundle_id, "role": "remnant", "ownerPath": raw,"ownerId":app_id }),
                 });
             }
         }
@@ -175,6 +185,7 @@ pub fn build_uninstall_plan_items_with_protected(home_root: &Path, app_paths: &[
             item.reason = Some(why);
         }
     }
+    uninstall::protect_groups(&mut items);
     items
 }
 
@@ -187,6 +198,10 @@ pub fn execute_uninstall_item_with_protected(
     sandbox_trash: Option<&Path>,
     custom_protected: &[String],
 ) -> ExecutionItemResult {
+    execute_uninstall_grouped(item,sandbox_trash,custom_protected,&[])
+}
+
+fn move_uninstall_item(item:&PlanItem,sandbox_trash:Option<&Path>,custom_protected:&[String]) -> ExecutionItemResult {
     let mk = |status, bytes, msg: String| ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status, bytes, message: msg };
     if item.protected { return mk(ItemStatus::Skipped, 0, item.reason.clone().unwrap_or_else(|| "受保护项目，已跳过。".into())); }
     let Some(ref raw) = item.path else { return mk(ItemStatus::Failed, 0, "缺少路径。".into()); };
@@ -226,11 +241,12 @@ pub fn scan_brew_cask_updates(cancelled: &Arc<AtomicBool>) -> (Vec<PlanItem>, Ve
     let Some(brew) = find_brew() else {
         return (Vec::new(), vec!["未检测到 Homebrew；其他应用与编程工具请通过官方入口更新。".into()]);
     };
-    let mut cmd = Command::new(brew);
+    let mut cmd = brew_command(&brew);
     cmd.args(["outdated", "--json=v2"]);
     let Ok(SupervisedOutput::Finished(out)) = run_supervised(&mut cmd, Duration::from_secs(30), cancelled) else {
         return (Vec::new(), vec!["查询 Homebrew 更新超时或已取消。".into()]);
     };
+    if !out.status.success() {return (vec![],vec!["无法读取当前 Homebrew 软件清单。".into()])}
     let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return (Vec::new(), Vec::new()); };
     let mut items = Vec::new();
 
@@ -244,7 +260,7 @@ pub fn scan_brew_cask_updates(cancelled: &Arc<AtomicBool>) -> (Vec<PlanItem>, Ve
             category: "桌面应用 (Cask)".into(), group: Some("桌面应用".into()), path: None, bytes: 0,
             protected: false, selected_by_default: false, requires_admin: false,
             reason: Some("由本机 Homebrew Cask 执行版本绑定更新。".into()), snapshot: None,
-            metadata: json!({ "provider": "homebrew-cask", "token": token, "currentVersion": cur, "targetVersion": tgt }),
+            metadata: json!({ "installedVersions":c.get("installed_versions"),"brewIdentity":commands::brew_identity(&brew),"provider": "homebrew-cask", "token": token, "currentVersion": cur, "targetVersion": tgt }),
         });
     }
 
@@ -258,7 +274,7 @@ pub fn scan_brew_cask_updates(cancelled: &Arc<AtomicBool>) -> (Vec<PlanItem>, Ve
             category: "编程工具 (Formula)".into(), group: Some("编程工具".into()), path: None, bytes: 0,
             protected: false, selected_by_default: false, requires_admin: false,
             reason: Some("由本机 Homebrew Formula 执行版本绑定升级。".into()), snapshot: None,
-            metadata: json!({ "provider": "homebrew-formula", "token": name, "currentVersion": cur, "targetVersion": tgt }),
+            metadata: json!({ "installedVersions":f.get("installed_versions"),"brewIdentity":commands::brew_identity(&brew),"provider": "homebrew-formula", "token": name, "currentVersion": cur, "targetVersion": tgt }),
         });
     }
     (items, Vec::new())
@@ -291,10 +307,9 @@ pub fn list_dev_tools(home_root: &Path, _cancelled: &Arc<AtomicBool>) -> Vec<Dev
     ];
 
     let mut tools: Vec<DevToolEntry> = specs.par_iter().filter_map(|&(display, bin, cat, arg, formula_hint)| {
-        let bin_path = dirs.iter().map(|d| d.join(bin)).find(|p| p.exists())?;
+        let bin_path = dirs.iter().map(|d| d.join(bin)).find(|p| trusted_tool(p,home_root))?;
         let path_str = bin_path.to_string_lossy().into_owned();
-        let out = Command::new(&bin_path).arg(arg).output().ok()?;
-        let version = clean_version_line(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim());
+        let version = tool_version(&bin_path, arg, _cancelled)?;
         let resolved_s = fs::canonicalize(&bin_path).unwrap_or(bin_path).to_string_lossy().into_owned();
         let manager = if resolved_s.contains("/Cellar/") || path_str.starts_with("/opt/homebrew/") { "Homebrew" }
             else if resolved_s.contains(".rustup") || resolved_s.contains(".cargo") { "rustup / Cargo" }
@@ -315,42 +330,16 @@ pub fn list_dev_tools(home_root: &Path, _cancelled: &Arc<AtomicBool>) -> Vec<Dev
 fn clean_version_line(line: &str) -> String {
     for token in line.split_whitespace() {
         let trimmed = token.trim_start_matches("go").trim_start_matches('v').trim_end_matches(',');
-        if trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) && trimmed.contains('.') {
+        if trimmed.len() <= 48 && trimmed.chars().next().is_some_and(|c| c.is_ascii_digit()) && trimmed.contains('.')
+            && trimmed.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'.'|b'+'|b'-'|b'_')) {
             return trimmed.to_string();
         }
     }
-    if line.is_empty() { "已安装".into() } else { line.chars().take(24).collect() }
-}
-
-pub fn execute_update_item(item: &PlanItem, cancelled: &Arc<AtomicBool>) -> ExecutionItemResult {
-    let mk = |status, msg: String| ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status, bytes: 0, message: msg };
-    let (Some(brew), Some(token)) = (find_brew(), item.metadata.get("token").and_then(|v| v.as_str())) else {
-        return mk(ItemStatus::Failed, "缺少 Homebrew 或包标识。".into());
-    };
-    if token.is_empty()
-        || token.starts_with('-')
-        || token.contains("..")
-        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'@' | b'.' | b'/'))
-    {
-        return mk(ItemStatus::Skipped, "包名包含非法字符或选项前缀，已拒绝。".into());
-    }
-    let provider = item.metadata.get("provider").and_then(|v| v.as_str()).unwrap_or("homebrew-cask");
-    let mut cmd = Command::new(brew);
-    if provider == "homebrew-formula" {
-        cmd.args(["upgrade", "--", token]);
-    } else {
-        cmd.args(["upgrade", "--cask", "--", token]);
-    }
-    match run_supervised(&mut cmd, Duration::from_secs(300), cancelled) {
-        Ok(SupervisedOutput::Finished(out)) if out.status.success() => mk(ItemStatus::Success, "Homebrew 更新完成。".into()),
-        Ok(SupervisedOutput::Finished(out)) => mk(ItemStatus::Failed, format!("更新失败：{}", String::from_utf8_lossy(&out.stderr).trim())),
-        Ok(SupervisedOutput::Cancelled { .. }) => mk(ItemStatus::Cancelled, "更新已取消。".into()),
-        _ => mk(ItemStatus::Failed, "更新超时或启动失败。".into()),
-    }
+    "已安装".into()
 }
 
 pub fn list_user_startup_items(home_root: &Path) -> Vec<StartupEntry> {
-    let disabled_map = query_launchctl_disabled(current_uid());
+    let disabled_map = query_launchctl_disabled(current_uid(), &AtomicBool::new(false)).ok();
     let Ok(rd) = fs::read_dir(home_root.join("Library/LaunchAgents")) else { return Vec::new(); };
     let mut entries: Vec<StartupEntry> = rd.flatten().map(|e| e.path())
         .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("plist"))
@@ -362,9 +351,9 @@ pub fn list_user_startup_items(home_root: &Path) -> Vec<StartupEntry> {
             let exists = program.as_deref().is_some_and(|pr| Path::new(pr).exists());
             let is_apple = label.starts_with("com.apple.");
             Some(StartupEntry {
-                id: format!("launchagent:{label}"), enabled: !disabled_map.get(&label).copied().unwrap_or(false),
-                manageable: !is_apple, program_exists: exists, domain: format!("gui/{}", current_uid()),
-                reason: if is_apple { "系统内置条目，保留手动管理。".into() } else if !exists { "目标程序缺失。".into() } else { "当前用户域 LaunchAgent，启停不删除 plist。".into() },
+                id: format!("launchagent:{label}"), enabled: !disabled_map.as_ref().and_then(|m|m.get(&label)).copied().unwrap_or(false),
+                manageable: !is_apple && disabled_map.is_some(), program_exists: exists, domain: format!("gui/{}", current_uid()),
+                reason: if disabled_map.is_none() { "无法核实启动项状态，暂不允许更改。".into() } else if is_apple { "系统内置条目，保留手动管理。".into() } else if !exists { "目标程序缺失。".into() } else { "当前用户域 LaunchAgent，启停不删除 plist。".into() },
                 label, path: p.to_string_lossy().into_owned(), program,
             })
         }).collect();
@@ -384,11 +373,14 @@ pub fn build_startup_plan_items(home_root: &Path, labels: &[String], enable: boo
 }
 
 pub fn execute_startup_item(item: &PlanItem, cancelled: &Arc<AtomicBool>) -> ExecutionItemResult {
-    let mk = |status, msg: String| ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status, bytes: 0, message: msg };
+    execute_startup_checked(item,cancelled).0
+}
+
+pub fn execute_startup_checked(item:&PlanItem,cancelled:&Arc<AtomicBool>)->(ExecutionItemResult,bool){
+    let mk = |status, msg: String| (ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status, bytes: 0, message: msg },true);
     if item.protected { return mk(ItemStatus::Skipped, "受保护启动项，已跳过。".into()); }
-    if let Some(ref snap) = item.snapshot
-        && !matches!(verify_snapshot(snap), Ok(true))
-    {
+    let Some(snapshot)=&item.snapshot else{return mk(ItemStatus::Skipped,"启动项缺少快照，已跳过。".into())};
+    if item.path.as_ref()!=Some(&snapshot.path) || !matches!(verify_snapshot(snapshot), Ok(true)) {
         return mk(ItemStatus::Skipped, "plist 文件已变化，已保护跳过。".into());
     }
     let Some(label) = item.metadata.get("label").and_then(|v| v.as_str()) else { return mk(ItemStatus::Failed, "缺少 Label。".into()); };
@@ -400,36 +392,55 @@ pub fn execute_startup_item(item: &PlanItem, cancelled: &Arc<AtomicBool>) -> Exe
     {
         return mk(ItemStatus::Skipped, "启动项 Label 不合法或属于系统保留域，已拒绝。".into());
     }
-    let enable = item.metadata.get("enable").and_then(|v| v.as_bool()).unwrap_or(false);
+    let Some(enable) = item.metadata.get("enable").and_then(|v|v.as_bool()) else {return mk(ItemStatus::Skipped,"缺少启动项状态。".into())};
     let uid = current_uid();
+    let status = |settled| {
+        let mut result=mk(ItemStatus::Partial,"启动项状态未核实，请检查。".into());
+        result.1=settled;
+        result
+    };
+    let Ok(path)=talos_security::fs_guard::canonical_no_symlink(&snapshot.path) else {return mk(ItemStatus::Skipped,"启动项路径无效。".into())};
+    let root=protection::current_home().join("Library/LaunchAgents");
+    if path.parent()!=fs::canonicalize(&root).ok().as_deref() ||
+       !plist::Value::from_file(&path).is_ok_and(|v|v.as_dictionary().and_then(|d| d.get("Label")).and_then(|v|v.as_string())==Some(label)){
+        return mk(ItemStatus::Skipped,"启动项身份无法核实。".into())
+    }
+    let before=match query_launchctl_disabled(uid,cancelled){Ok(v)=>v,Err(settled)=>return status(settled)};
+    if before.get(label).copied().unwrap_or(false)!=enable{return mk(ItemStatus::Skipped,"启动项状态已变化。".into())}
+    if !verify_snapshot(snapshot).unwrap_or(false){return mk(ItemStatus::Skipped,"启动项已变化。".into())}
     let mut cmd = Command::new("/bin/launchctl");
     cmd.args([if enable { "enable" } else { "disable" }, &format!("gui/{uid}/{label}")]);
     match run_supervised(&mut cmd, Duration::from_secs(15), cancelled) {
         Ok(SupervisedOutput::Finished(out)) if out.status.success() => {
-            let now_dis = query_launchctl_disabled(uid).get(label).copied().unwrap_or(false);
-            if now_dis == !enable { mk(ItemStatus::Success, if enable { "已启用并核实状态。".into() } else { "已停用并核实状态。".into() }) }
-            else { mk(ItemStatus::Partial, "命令已返回，但持久状态复核未达预期。".into()) }
+            let now=match query_launchctl_disabled(uid,cancelled){Ok(v)=>v,Err(settled)=>return status(settled)};
+            if now.get(label).copied().unwrap_or(false) != enable {
+                mk(ItemStatus::Success, if enable { "已启用并核实状态。".into() } else { "已停用并核实状态。".into() })
+            }else {status(true)}
         }
-        Ok(SupervisedOutput::Finished(out)) => mk(ItemStatus::Failed, format!("launchctl 失败：{}", String::from_utf8_lossy(&out.stderr).trim())),
-        Ok(SupervisedOutput::Cancelled { .. }) => mk(ItemStatus::Cancelled, "已取消。".into()),
-        _ => mk(ItemStatus::Failed, "执行超时。".into()),
+        Ok(SupervisedOutput::Finished(_)) => mk(ItemStatus::Failed, "launchctl 执行失败。".into()),
+        Ok(SupervisedOutput::Cancelled { settled }|SupervisedOutput::TimedOut{settled}) => status(settled),
+        Err(_)=>mk(ItemStatus::Failed,"启动命令未完成。".into()),
     }
 }
 
-fn query_launchctl_disabled(uid: u32) -> HashMap<String, bool> {
-    let Ok(out) = Command::new("/bin/launchctl").args(["print-disabled", &format!("gui/{uid}")]).output() else { return HashMap::new() };
-    String::from_utf8_lossy(&out.stdout).lines().filter_map(|line| {
+fn query_launchctl_disabled(uid:u32,cancel:&AtomicBool)->Result<HashMap<String,bool>,bool>{
+    let mut cmd=Command::new("/bin/launchctl");
+    cmd.args(["print-disabled",&format!("gui/{uid}")]);
+    let out=match run_supervised(&mut cmd,Duration::from_secs(8),cancel){
+        Ok(SupervisedOutput::Finished(out)) if out.status.success() && out.stdout.len()<8*1024*1024=>out,
+        Ok(SupervisedOutput::TimedOut{settled}|SupervisedOutput::Cancelled{settled})=>return Err(settled),
+        _=>return Err(true)
+    };
+    let text=std::str::from_utf8(&out.stdout).map_err(|_|true)?;
+    if !text.contains('{') || !text.contains('}') {return Err(true)}
+    Ok(text.lines().filter_map(|line| {
         let (k, v) = line.trim().split_once("=>")?;
         let label = k.trim().trim_matches('"').to_string();
         let val = v.trim();
         if val.starts_with("disabled") || val.starts_with("true") { Some((label, true)) }
         else if val.starts_with("enabled") || val.starts_with("false") { Some((label, false)) }
         else { None }
-    }).collect()
-}
-
-fn find_brew() -> Option<PathBuf> {
-    ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"].iter().map(PathBuf::from).find(|p| p.exists())
+    }).collect())
 }
 
 fn running_executable_paths() -> HashSet<String> {
@@ -460,7 +471,10 @@ fn accurate_dir_size(path: &Path) -> u64 {
     }
 
     let (mut total, mut seen) = (0u64, HashSet::<(u64, u64)>::new());
-    for entry in jwalk::WalkDir::new(path).skip_hidden(false).follow_links(false).parallelism(jwalk::Parallelism::Serial) {
+    if protection::no_scan(path) { return 0; }
+    for entry in jwalk::WalkDir::new(path).skip_hidden(false).follow_links(false)
+        .process_read_dir(|_,_,_,children|children.retain(|e|e.as_ref().map_or(true,|v|!protection::no_scan_name(&v.file_name))))
+        .parallelism(jwalk::Parallelism::Serial) {
         if let Ok(m) = entry.and_then(|e| e.metadata())
             && m.is_file()
         {
@@ -648,7 +662,7 @@ mod tests {
         let bad_brew = PlanItem {
             id: "u1".into(), title: "bad".into(), category: "c".into(), group: None, path: None,
             bytes: 0, protected: false, selected_by_default: true, requires_admin: false, reason: None,
-            snapshot: None, metadata: json!({ "provider": "homebrew-formula", "token": "--HEAD" }),
+            snapshot: None, metadata: json!({ "provider": "homebrew-formula", "token": "--HEAD", "currentVersion":"1", "targetVersion":"2" }),
         };
         assert_eq!(execute_update_item(&bad_brew, &cancel).status, ItemStatus::Skipped);
 

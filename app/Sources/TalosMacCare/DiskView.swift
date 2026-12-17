@@ -22,16 +22,22 @@ struct DiskView: View {
             }
         }
         .onChange(of: state.diskScanJobId) { hoveredSliceId = nil }
+        .toolbar {
+            if state.diskMode == .artifacts {
+                ToolbarItem(placement: .primaryAction) {
+                    Button { state.openInsight(.projects) } label: {
+                        Label("项目状态", systemImage: "point.3.connected.trianglepath.dotted")
+                    }.help("检查 Git 项目状态")
+                }
+            }
+        }
     }
 
     @ViewBuilder
     private func artifacts(_ t: TalosTheme) -> some View {
-        OrbitPageHeader(title: DiskSubMode.artifacts.title, subtitle: "最近 7 天活跃的项目默认不勾选。", theme: t) {
-            Button("项目状态") { state.openInsight(.projects) }
-            if state.artifactsPlan == nil && !state.isScanningArtifacts {
-                Button("扫描构建产物") { state.scanBuildArtifacts() }.buttonStyle(OrbitPrimaryButton(theme: t))
-                    .disabled(state.isExecutingMutation)
-            }
+        if state.artifactsPlan == nil && !state.isScanningArtifacts {
+            Button("扫描构建产物") { state.scanBuildArtifacts() }.buttonStyle(OrbitPrimaryButton(theme: t))
+                .disabled(state.isExecutingMutation)
         }
         if state.isScanningArtifacts {
             StoragePlaceholder(title: "正在扫描开发目录中的构建产物…", scanning: true, theme: t)

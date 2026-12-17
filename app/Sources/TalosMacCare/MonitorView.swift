@@ -1,4 +1,5 @@
 import AppKit
+import Charts
 import SwiftUI
 
 struct MonitorView: View {
@@ -6,6 +7,7 @@ struct MonitorView: View {
     @State private var pinned: MonitorSample.ID?
     @State private var showSamples = false
     @State private var showHardware = false
+    @State private var showNetworkTable = false
 
     private var metric: MonitorMetric { state.monitorMetric }
     private var samples: [MonitorSample] { state.monitorSamples }
@@ -26,9 +28,16 @@ struct MonitorView: View {
                 .padding(.horizontal, 32).padding(.bottom, 6)
                 Divider()
                 HStack {
-                    Text(metric == .network ? "整机网络采样" : "高占用进程").font(.headline)
+                    Text(metric == .network ? "整机网络" : "高占用进程").font(.headline)
                     Text(sample.clock).monospacedDigit().foregroundStyle(.secondary)
                     Spacer()
+                    if metric == .network {
+                        Picker("显示方式", selection: $showNetworkTable) {
+                            Label("趋势", systemImage: "chart.xyaxis.line").tag(false)
+                            Label("列表", systemImage: "tablecells").tag(true)
+                        }
+                        .labelsHidden().labelStyle(.iconOnly).pickerStyle(.segmented).frame(width: 80)
+                    }
                     Button { select(index - 1) } label: { Image(systemName: "chevron.left") }
                         .disabled(index == 0).accessibilityLabel("上一次采样")
                     Button { select(index + 1) } label: { Image(systemName: "chevron.right") }
@@ -36,7 +45,12 @@ struct MonitorView: View {
                 }
                 .padding(.horizontal, 22).padding(.vertical, 10)
                 if metric == .network {
-                    networkTable
+                    if showNetworkTable {
+                        networkTable
+                    } else {
+                        NetworkTrend(samples: samples, index: index, theme: state.theme, select: select)
+                            .padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 18)
+                    }
                 } else {
                     processTable(sample.processes(metric))
                 }
@@ -64,7 +78,7 @@ struct MonitorView: View {
             }
             .labelsHidden().pickerStyle(.segmented).frame(width: 204)
             Spacer(minLength: 0)
-            Button("查看峰值") { pinned = peak?.id }
+            Button(metric == .network ? "下载峰值" : "查看峰值") { pinned = peak?.id }
                 .disabled(samples.isEmpty)
             if historical {
                 Button(state.isWatchingStatus ? "返回实时" : "最新采样") { pinned = nil }
@@ -92,13 +106,10 @@ struct MonitorView: View {
         let title = atPeak ? "峰值时的进程" : historical ? "该时刻的进程" : "占用最高的进程"
         return VStack(alignment: .leading, spacing: 12) {
             if metric == .network {
-                Text("整机吞吐量").font(.headline)
-                HStack {
-                    Label(formatRate(sample.network.rxBytesPerSec), systemImage: "arrow.down")
-                    Spacer()
-                    Label(formatRate(sample.network.txBytesPerSec), systemImage: "arrow.up")
-                }.font(.title3.monospacedDigit())
-                Text("只统计整机速率，不推断单个进程的流量。").font(.callout).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    rate("下载", icon: "arrow.down.circle.fill", color: state.theme.viz(3), bytes: sample.network.rxBytesPerSec)
+                    rate("上传", icon: "arrow.up.circle.fill", color: state.theme.viz(2), bytes: sample.network.txBytesPerSec)
+                }.help("整机速率，随选中的采样变化")
             } else if let first = sample.processes(metric).first {
                 Text(title).font(.headline)
                 HStack(spacing: 12) {
@@ -115,8 +126,10 @@ struct MonitorView: View {
                 Text("本次采样未提供进程记录").foregroundStyle(.secondary)
             }
             Divider()
-            LabeledContent((state.isWatchingStatus ? "当前" : "暂停前") + " " + metric.measure,
-                           value: latest.display(metric))
+            if metric != .network || historical {
+                LabeledContent((state.isWatchingStatus ? "当前" : "暂停前") + " " + metric.measure,
+                               value: latest.display(metric))
+            }
             switch metric {
             case .cpu:
                 LabeledContent("1 / 5 分钟负载", value: String(format: "%.2f / %.2f", sample.load1m, sample.load5m))
@@ -136,6 +149,15 @@ struct MonitorView: View {
                       systemImage: state.isWatchingStatus ? "waveform.path.ecg" : "pause.circle").foregroundStyle(.secondary)
             }
         }.monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func rate(_ label: String, icon: String, color: Color, bytes: UInt64) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Label(label, systemImage: icon).foregroundStyle(color)
+            Text(formatRate(bytes)).font(.system(size: 21, weight: .semibold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.68)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func processTable(_ processes: [MonitorSample.Process]) -> some View {
@@ -205,6 +227,76 @@ struct MonitorView: View {
                 if let temp = b.temperatureCelsius { LabeledContent("电池温度", value: String(format: "%.0f°C", temp)) }
             }
         }.padding(18).frame(width: 310)
+    }
+}
+
+/// 与圆盘按同一采样顺序绘制，不为暂停间隔虚构数据点。
+private struct NetworkTrend: View {
+    let samples: [MonitorSample]
+    let index: Int
+    let theme: TalosTheme
+    let select: (Int) -> Void
+
+    var body: some View {
+        let times = Set([0, samples.count / 2, samples.count - 1]).sorted().map(Double.init)
+        let ceiling = max(2.0, samples.map { Double(max($0.network.rxBytesPerSec, $0.network.txBytesPerSec)) }.max() ?? 0)
+        let selected = samples[index]
+        Chart {
+            ForEach(samples.indices, id: \.self) { position in
+                let network = samples[position].network
+                LineMark(x: .value("采样", Double(position)), y: .value("速率", Double(network.rxBytesPerSec)),
+                         series: .value("方向", "下载"))
+                    .foregroundStyle(theme.viz(3))
+                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                LineMark(x: .value("采样", Double(position)), y: .value("速率", Double(network.txBytesPerSec)),
+                         series: .value("方向", "上传"))
+                    .foregroundStyle(theme.viz(2))
+                    .lineStyle(StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: [5, 4]))
+            }
+            RuleMark(x: .value("选中时刻", Double(index)))
+                .foregroundStyle(theme.textTertiary.opacity(0.65))
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 3]))
+            PointMark(x: .value("采样", Double(index)), y: .value("下载", Double(selected.network.rxBytesPerSec)))
+                .foregroundStyle(theme.viz(3)).symbolSize(75)
+            PointMark(x: .value("采样", Double(index)), y: .value("上传", Double(selected.network.txBytesPerSec)))
+                .foregroundStyle(theme.viz(2)).symbol(.diamond).symbolSize(45)
+        }
+        .chartXScale(domain: -0.5...(Double(samples.count) - 0.5))
+        .chartYScale(domain: 0...(ceiling * 1.08), range: .plotDimension(startPadding: 5, endPadding: 0))
+        .chartXAxis {
+            AxisMarks(values: times) { value in
+                if let x = value.as(Double.self), let position = Int(exactly: x), samples.indices.contains(position) {
+                    AxisValueLabel(anchor: position == 0 ? .topLeading : position == samples.count - 1 ? .topTrailing : .top) {
+                        Text(samples[position].clock).font(.caption.monospacedDigit())
+                    }
+                }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: [0.0, ceiling / 2, ceiling]) { value in
+                AxisGridLine().foregroundStyle(theme.borderDefault.opacity(0.6))
+                if let bytes = value.as(Double.self) {
+                    AxisValueLabel { Text(formatRate(UInt64(clamping: Int64(exactly: bytes.rounded()) ?? Int64.max))).monospacedDigit() }
+                }
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                if let frame = proxy.plotFrame {
+                    let plot = geo[frame]
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 0).onChanged { input in
+                            let x = min(max(0, input.location.x - plot.minX), plot.width)
+                            if let position = proxy.value(atX: x, as: Double.self) {
+                                select(min(max(0, Int(position.rounded())), samples.count - 1))
+                            }
+                        })
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityLabel("整机网络趋势，实线下载，虚线上传")
+        .accessibilityValue("\(selected.clock)，下载 \(formatRate(selected.network.rxBytesPerSec))，上传 \(formatRate(selected.network.txBytesPerSec))")
     }
 }
 

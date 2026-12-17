@@ -147,7 +147,7 @@ struct DevToolEntry: Decodable, Identifiable { let id, name, category, version, 
 struct DevToolsPayload: Decodable { let tools: [DevToolEntry] }
 struct StartupEntry: Decodable, Identifiable { let id, label, path, domain, reason: String; let program: String?; let enabled, manageable, programExists: Bool }
 struct StartupListPayload: Decodable { let items: [StartupEntry] }
-struct DevPortEntry: Decodable, Identifiable { let id, processName, address, category, reason: String; let pid: UInt32; let port: UInt16; let memoryBytes: UInt64; let cpuPercent: Double; let manageable: Bool; let commandLine: String? }
+struct DevPortEntry: Decodable, Identifiable { let id, processName, address, category, reason: String; let pid: UInt32; let port: UInt16; let memoryBytes: UInt64; let cpuPercent: Double; let manageable: Bool; let stopToken: String?; var family: String? }
 struct DevPortsPayload: Decodable { let ports: [DevPortEntry] }
 struct StopProcessResult: Decodable { let pid: UInt32; let ok: Bool; let message: String }
 

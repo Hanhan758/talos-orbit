@@ -348,12 +348,12 @@ fn check_manifest(path: &Path, deep: bool, cancel: &AtomicBool, known: &mut Hash
         }
         if let Some(s) = m["expires_at"].as_str().or_else(|| m.pointer("/retention/expires_at").and_then(Value::as_str))
         {
-            if let Ok(t) = chrono::DateTime::parse_from_rfc3339(s) {
-                let expired = t <= chrono::Utc::now();
+            if let Ok(t) = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339) {
+                let expired = t <= time::OffsetDateTime::now_utc();
                 text.push_str(&format!(
                     " · 清单{} {}",
                     if expired { "已到期" } else { "到期日" },
-                    t.format("%Y-%m-%d")
+                    t.date()
                 ));
                 if expired && level != "warning" {
                     level = "review"
@@ -396,7 +396,12 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
             gaps += 1;
             continue;
         }
-        if let Ok(d) = talos_security::fs_guard::canonical_no_symlink(&seed.to_string_lossy()) {
+        let d=match talos_security::fs_guard::canonical_no_symlink(&seed.to_string_lossy()){
+            Ok(d)=>d,
+            Err(talos_security::SecurityError::Io(e)) if e.kind()==std::io::ErrorKind::NotFound && defaults=>continue,
+            Err(_)=>{gaps+=1;continue}
+        };
+        {
             if d.ends_with("IndexedDB") {
                 let (b, g) = measure(&d, cancel);
                 gaps += g;
@@ -539,8 +544,9 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
             if matches!(low.as_str(), "manifest.json" | "resource-manifest.json" | "backup-manifest.json") {
                 if let Some(v) = check_manifest(&f, deep, cancel, &mut known) {
                     rows.push(v)
-                } else if low != "resource-manifest.json" {
-                    gaps += 1
+                } else if !cancel.load(Ordering::Relaxed) {
+                    gaps+=1;
+                    rows.push(item(name(&f),"清单无法核验，可能为空、格式不支持、超出大小限制或不可读。",0,&f,"warning","清单不可用"));
                 }
                 continue;
             }
@@ -622,6 +628,14 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn corrupt_resource_manifest_reports_warning() {
+        let t=tempfile::tempdir().unwrap();
+        fs::write(t.path().join("resource-manifest.json"),b"{").unwrap();
+        let r=scan(t.path(),t.path(),&json!({}),&AtomicBool::new(false));
+        assert_eq!(r["items"][0]["level"],"warning");
+        assert_eq!(r["items"][0]["category"],"清单不可用");
+    }
     #[test]
     fn lemo_external_footage_is_hashed() {
         let d = tempfile::tempdir().unwrap();

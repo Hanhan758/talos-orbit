@@ -57,41 +57,51 @@ fn read_settings(path: &std::path::Path) -> Result<UserSettings, String> {
         Err(_) => return Err("无法安全读取保护设置，已暂停清理和去重。".into()),
     };
     let cfg: UserSettings = serde_json::from_slice(&bytes).map_err(|_| "保护设置格式异常，请恢复原设置。")?;
-    if cfg.custom_protected_paths.iter().any(|p| !std::path::Path::new(p).is_absolute()) {
+    if cfg.custom_protected_paths.iter().any(|p| !std::path::Path::new(p).is_absolute() || p.chars().any(char::is_control) || std::path::Path::new(p).components().any(|c|c==std::path::Component::ParentDir)) {
         return Err("保护路径不是绝对路径，已暂停操作。".into());
     }
     Ok(cfg)
 }
-fn save_user_settings(mut cfg: UserSettings) -> Result<UserSettings, String> {
-    let root = ensure_private_dir(&state_root()).map_err(|e| e.to_string())?;
-    let home = home_dir();
-    let mut seen = HashSet::new();
-    let mut cleaned = Vec::new();
-    for raw in cfg.custom_protected_paths {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if trimmed.is_empty() || trimmed.bytes().any(|b| b < 32) { continue; }
-        let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
-            home.join(rest)
-        } else if trimmed == "~" {
-            home.clone()
-        } else {
-            PathBuf::from(trimmed)
-        };
-        if !expanded.is_absolute() {
-            return Err(format!("保护路径必须是绝对路径：{trimmed}"));
-        }
-        let normalized = fs::canonicalize(&expanded)
-            .unwrap_or(expanded)
-            .to_string_lossy()
-            .trim_end_matches('/')
-            .to_string();
-        if !normalized.is_empty() && seen.insert(normalized.to_lowercase()) {
-            cleaned.push(normalized);
-        }
+fn protection_update(p: &Value, home: &std::path::Path, previous: &UserSettings) -> Result<UserSettings,String> {
+    let values = p.get("customProtectedPaths").and_then(Value::as_array).ok_or("缺少完整的保护目录列表，原设置未修改。")?;
+    if let Some(expected) = p.get("expectedPaths")
+        && expected != &json!(previous.custom_protected_paths) {
+        return Err("保护目录已变化，请刷新后重试。".into());
     }
-    cfg.custom_protected_paths = cleaned;
-    let body = serde_json::to_vec_pretty(&cfg).map_err(|e| e.to_string())?;
-    secure_write(&root.join("user-settings.json"), &body).map_err(|e| e.to_string())?;
+    if values.is_empty() && !previous.custom_protected_paths.is_empty() && p["confirmEmpty"] != true {
+        return Err("清空保护范围需要明确确认。".into());
+    }
+    let mut seen = HashSet::new();
+    let mut paths = Vec::new();
+    for value in values {
+        let raw=value.as_str().ok_or("保护路径必须为字符串。")?;
+        if raw.is_empty() || raw.chars().any(char::is_control) {
+            return Err("不支持空路径或控制字符，原设置未修改。".into());
+        }
+        let path=match raw {
+            "~"=>home.to_owned(),
+            _=>raw.strip_prefix("~/").map_or_else(||PathBuf::from(raw),|rel|home.join(rel)),
+        };
+        if !path.is_absolute() || path.parent().is_none() || path.components().any(|c|c==std::path::Component::ParentDir){
+            return Err("请选择绝对路径，不能选择系统根目录或使用上级跳转。".into());
+        }
+        // 不裁剪合法文件名的前后空格。已离线的旧路径不因移除另一项而消失。
+        let resolved=if previous.custom_protected_paths.iter().any(|old|old==raw) {path}
+            else {fs::canonicalize(&path).map_err(|_|"无法验证保护路径，原设置未修改。")?};
+        if resolved.parent().is_none(){return Err("无法将整个系统根目录设为保护项。".into())}
+        let exact=resolved.into_os_string().into_string().map_err(|_|"保护路径编码无效。")?;
+        if seen.insert(exact.clone()) {paths.push(exact);}
+    }
+    Ok(UserSettings{custom_protected_paths:paths})
+}
+
+fn save_user_settings(p:&Value)->Result<UserSettings,String>{
+    let root=ensure_private_dir(&state_root()).map_err(|e|e.to_string())?;
+    let _lock=talos_security::fs_guard::state_lock(&root.join("settings.lock"),false).map_err(|e|e.to_string())?;
+    let previous=read_settings(&settings_path())?;
+    let cfg=protection_update(p,&home_dir(),&previous)?;
+    let body=serde_json::to_vec_pretty(&cfg).map_err(|e|e.to_string())?;
+    secure_write(&root.join("user-settings.json"),&body).map_err(|e|e.to_string())?;
     Ok(cfg)
 }
 fn str_array(v: &Value, key: &str) -> Vec<String> {
@@ -157,7 +167,14 @@ fn main() {
             if cancel.load(Ordering::SeqCst) { break; }
             let trimmed = line.trim();
             if trimmed.is_empty() { continue; }
-            let req: Value = serde_json::from_str(trimmed).unwrap_or_else(|_| json!({}));
+            let req: Value = match serde_json::from_str(trimmed) {
+                Ok(Value::Object(fields)) => Value::Object(fields),
+                _ => {
+                    let e=EngineResponse::failure("request",None,"BAD_REQUEST","请求格式无效。",false);
+                    if writeln!(io::stdout().lock(),"{}",serde_json::to_string(&e).unwrap()).is_err(){break}
+                    continue
+                }
+            };
             let req_op = req.get("operation").and_then(|v| v.as_str()).unwrap_or("ping");
             let req_id = req.get("jobId").and_then(|v| v.as_str()).unwrap_or("serve");
             let req_payload = req.get("payload").cloned().unwrap_or_else(|| json!({}));
@@ -183,7 +200,14 @@ fn main() {
         json!({})
     } else {
         let mut s = String::new();
-        io::stdin().read_to_string(&mut s).ok().and_then(|_| serde_json::from_str(s.trim()).ok()).unwrap_or_else(|| json!({}))
+        let valid=io::stdin().take(4*1024*1024+1).read_to_string(&mut s).is_ok() && s.len()<=4*1024*1024;
+        if valid && s.trim().is_empty(){json!({})}
+        else if valid && let Ok(Value::Object(fields))=serde_json::from_str(s.trim()){ Value::Object(fields) }
+        else {
+            let response=EngineResponse::failure(op,None,"BAD_REQUEST","请求格式错误或超出上限。",false);
+            println!("{}",serde_json::to_string(&response).unwrap());
+            return
+        }
     };
     let job_id = payload.get("jobId").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| format!("job-{}", std::process::id()));
 
@@ -230,16 +254,21 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
         "gate-status" => open_sec().and_then(|(_, g, _, _)| g.inspect().map_err(|e| e.to_string())).map(|s| ok(json!(s))).unwrap_or_else(|e| err("GATE_ERR", e)),
         "settings-get" => ok(json!(cfg)),
         "settings-save" => {
-            let paths = str_array(p, "customProtectedPaths");
-            match save_user_settings(UserSettings { custom_protected_paths: paths }) {
+            match save_user_settings(p) {
                 Ok(saved) => ok(json!(saved)),
                 Err(e) => err("SETTINGS_SAVE", e),
             }
         }
         "status" => ok(json!(talos_monitor::StatusSampler::new().sample(true))),
+        "growth-settings" => growth::preferences(&state_root()).map(|r|ok(json!(r))).unwrap_or_else(|e|err("GROWTH_SETTINGS",e)),
+        "growth-save" | "growth-clear" => growth::control(&state_root(),p,op=="growth-clear").map(|r|ok(json!(r))).unwrap_or_else(|e|err("GROWTH_CONTROL",e)),
         "growth-scan" => growth::sample(&home, &state_root(), p, cancel)
             .map(ok).unwrap_or_else(|e| err("GROWTH", e)),
         "ai-depth" => ok(ai_depth::scan(&home, cancel)),
+        "backup-audit" if p["standardLocations"] == true => {
+            if p.get("path").is_some() || p["verifyHashes"]==true {return err("INVALID_SCOPE","常用位置仅支持元数据核查，请选择目录后再校验内容。".into())}
+            ok(databases::scan(&home,&home,&json!({"standardLocations":true,"verifyHashes":false}),cancel))
+        }
         "projects-audit" | "backup-audit" => {
             let root = match insights::scan_root(p) {
                 Ok(root) => root, Err(e) => return err("INVALID_ROOT", e)
@@ -306,14 +335,21 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
             let items = talos_apps::build_startup_plan_items(&home, &str_array(p, "labels"), en);
             save_plan(op, job_id, if en { PlanKind::StartupEnable } else { PlanKind::StartupDisable }, if en { PlanEffect::EnableStartup } else { PlanEffect::DisableStartup }, items, vec![], json!({}))
         }
-        "dev-ports" => ok(json!({ "ports": talos_runtime::list_listening_dev_ports() })),
-        "stop-dev-process" => match p.get("pid").and_then(|v| v.as_u64()) {
-            Some(pid) => {
-                let res = talos_runtime::stop_dev_process_gracefully(pid as u32);
-                if res.ok { ok(json!(res)) } else { err("STOP_DENIED", res.message) }
-            }
-            None => err("BAD_REQUEST", "缺少 PID。".into()),
+        "dev-ports" => match open_sec() {
+            Ok((_,_,_,key))=>ok(json!({"ports":talos_runtime::list_listening_dev_ports_signed(&key)})),
+            Err(e)=>err("PORT_GUARD",e),
         },
+        "stop-dev-process" => {
+            let pid = p["pid"].as_u64().and_then(|n|i32::try_from(n).ok()).filter(|&n|n>1);
+            let Some((pid,token))=pid.zip(p["stopToken"].as_str().filter(|s|!s.is_empty())) else {
+                return err("STOP_DENIED", "进程确认信息无效，请刷新。".into())
+            };
+            let Ok((_,gate,_,key))=open_sec() else{return err("STOP_DENIED","无法核对进程身份。".into())};
+            let lease=match gate.claim("port-stop",job_id){Ok(l)=>l, Err(e)=>return err("MUTATION_BLOCKED",e.to_string())};
+            let res=talos_runtime::stop_dev_process_gracefully(pid as u32,token,&key);
+            if let Err(e)=lease.release(){return err("GATE_ERR",format!("{} 锁状态需复核：{e}",res.message))}
+            if res.ok {ok(json!(res))}else{err("STOP_DENIED",res.message)}
+        }
         "execute" => execute_plan(op, job_id, p, cancel),
         other => err("UNKNOWN_OP", format!("不支持的操作：{other}")),
     }
@@ -332,52 +368,65 @@ fn save_plan(op: &str, job_id: &str, kind: PlanKind, effect: PlanEffect, items: 
 fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> EngineResponse<Value> {
     let err = |code: &str, msg: String| EngineResponse::failure(op, Some(job_id.into()), code, msg, false);
     let Some(plan_id) = p.get("planId").and_then(|v| v.as_str()) else { return err("BAD_REQUEST", "缺少 planId。".into()); };
+    if !p["selectedIds"].as_array().is_some_and(|xs|xs.iter().all(|x|x.as_str().is_some_and(|s|!s.is_empty()))) {
+        return err("EMPTY_SELECTION","未收到有效的确认项。".into());
+    }
     let selected_ids = str_array(p, "selectedIds");
     if selected_ids.is_empty() { return err("EMPTY_SELECTION", "未选择任何项目。".into()); }
 
     let (store, gate, journals_dir, key) = match open_sec() { Ok(c) => c, Err(e) => return err("SEC_INIT", e) };
     let lease = match gate.claim(plan_id, job_id) { Ok(l) => l, Err(e) => return err("MUTATION_BLOCKED", e.to_string()) };
-    let mut plan = match store.load_ready(plan_id) { Ok(p) => p, Err(e) => { let _ = lease.release(); return err("INVALID_PLAN", e.to_string()); } };
+    let refuse = |lease:talos_security::gate::GateLease,code:&str,msg:String| match lease.release(){
+        Ok(())=>err(code,msg),Err(e)=>err("GATE_ERR",format!("{msg} 操作锁未释放：{e}")),
+    };
+    let mut plan = match store.load_ready(plan_id) { Ok(p) => p, Err(e) => { return refuse(lease,"INVALID_PLAN", e.to_string()); } };
 
     let map: HashMap<String, PlanItem> = plan.items.iter().cloned().map(|i| (i.id.clone(), i)).collect();
+    if map.len() != plan.items.len() {
+        return refuse(lease, "NON_UNIQUE", "操作标识重复，请重新扫描。".into());
+    }
     let (mut uniq, mut targets) = (HashSet::new(), Vec::new());
     for id in &selected_ids {
         if !uniq.insert(id.clone()) { continue; }
-        match map.get(id) { Some(it) => targets.push(it.clone()), None => { let _ = lease.release(); return err("UNKNOWN_ITEM_ID", format!("确认项 {id} 不在原计划内。")); } }
+        match map.get(id) { Some(it) => targets.push(it.clone()), None => { return refuse(lease,"UNKNOWN_ITEM_ID", format!("确认项 {id} 不在原计划内。")); } }
     }
 
     if targets.iter().any(|it| it.protected) {
-        let _ = lease.release();
-        return err("PROTECTED", "所选项目含受保护的数据，请重新扫描。".into());
+        return refuse(lease,"PROTECTED", "所选项目含受保护的数据，请重新扫描。".into());
     }
     // 防止旧计划或交叉选中父子目录造成重复执行。
     let paths: HashSet<_> = targets.iter().filter_map(|it| it.path.as_deref().map(std::path::Path::new)).collect();
     if targets.iter().filter(|it| it.path.is_some()).count() != paths.len() ||
         paths.iter().any(|path| path.ancestors().skip(1).any(|a| paths.contains(a))) {
-        let _ = lease.release();
-        return err("OVERLAP", "所选路径重叠，请重新扫描并只选一个层级。".into());
+        return refuse(lease,"OVERLAP", "所选路径重叠，请重新扫描并只选一个层级。".into());
+    }
+    if plan.kind==PlanKind::Uninstall && let Err(e)=talos_apps::validate_uninstall_selection(&mut targets) {
+        return refuse(lease,"UNINSTALL_GROUP",e);
     }
     plan.state = PlanState::Running;
-    if let Err(e) = store.write_plan(&plan) { let _ = lease.release(); return err("PLAN_CLAIM", e.to_string()); }
+    if let Err(e) = store.write_plan(&plan) { return refuse(lease,"PLAN_CLAIM", e.to_string()); }
     let mut journal = match ExecutionJournal::create(&journals_dir, key, plan_id, &selected_ids, job_id) {
-        Ok(j) => j, Err(e) => { let _ = lease.release(); return err("JOURNAL_INIT", e.to_string()); }
+        Ok(j) => j, Err(e) => { return refuse(lease,"JOURNAL_INIT", e.to_string()); }
     };
 
     let sandbox_trash = env_or_legacy("TALOS_ORBIT_SANDBOX_TRASH", "TALOS_CARE_SANDBOX_TRASH").ok().map(PathBuf::from);
     let (total, mut seq, mut results, mut was_cancelled) = (targets.len() as u64, 0u64, Vec::with_capacity(targets.len()), false);
 
+    let mut settled = true;
+    let mut problems = Vec::new();
     for (idx, item) in targets.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             was_cancelled = true;
             let rem: Vec<_> = targets[idx..].iter().map(|r| ExecutionItemResult {
                 id: r.id.clone(), title: r.title.clone(), status: ItemStatus::Cancelled, bytes: 0, message: "操作已取消。".into(),
             }).collect();
-            let _ = journal.cancelled(&rem);
+            if let Err(e)=journal.cancelled(&rem) { problems.push(format!("取消回执未写入：{e}")); }
             results.extend(rem);
             break;
         }
         emit_progress(job_id, &mut seq, idx as u64, total, Some(item.title.clone()));
         if let Err(e) = journal.intent(&item.id, &item.title) {
+            problems.push(format!("执行意图未写入，本次操作已中止：{e}"));
             results.push(ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status: ItemStatus::Failed, bytes: 0, message: e.to_string() });
             break;
         }
@@ -387,17 +436,17 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
             Err(e) => skip(e),
             Ok(cfg) => match plan.kind {
             PlanKind::BuildArtifacts if !talos_disk::artifacts::revalidate(item, &home_dir(), &cfg.custom_protected_paths, cancel) => skip("目录内容、源码或保护规则已变化，请重新扫描。".into()),
-            PlanKind::Deduplicate => talos_disk::duplicates::execute_duplicate(item, &cfg.custom_protected_paths),
+            PlanKind::Deduplicate => talos_disk::duplicates::execute_duplicate_cancellable(item, &cfg.custom_protected_paths,cancel),
             PlanKind::Clean | PlanKind::DiskTrash | PlanKind::BuildArtifacts | PlanKind::Orphans => {
                 talos_cleaner::execute_clean_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths)
             }
-            PlanKind::Uninstall => talos_apps::execute_uninstall_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths),
-            PlanKind::AppUpdate => talos_apps::execute_update_item(item, cancel),
-            PlanKind::StartupEnable | PlanKind::StartupDisable => talos_apps::execute_startup_item(item, cancel),
+            PlanKind::Uninstall => talos_apps::execute_uninstall_grouped(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths,&results),
+            PlanKind::AppUpdate => {let (r,done)=talos_apps::execute_update_checked(item,cancel);settled=done;r},
+            PlanKind::StartupEnable | PlanKind::StartupDisable => {let (r,done)=talos_apps::execute_startup_checked(item,cancel);settled=done;r},
             }
         };
-        if plan.effect == PlanEffect::Trash && res.status == ItemStatus::Success {
-            if let Some(ref path) = item.path {
+        if plan.effect == PlanEffect::Trash && res.status == ItemStatus::Success
+            && let Some(ref path) = item.path {
                 if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
                     res.message.push_str(" 已复核原路径。");
                 } else {
@@ -405,20 +454,37 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
                     res.bytes = 0;
                     res.message = "未能验证原路径已经移出，请在 Finder 中复核。".into();
                 }
-            }
         }
-        let _ = journal.result(&res);
+        if !settled {
+            res.status=ItemStatus::Partial;
+            res.message.push_str(" 子任务尚未确认退出，已锁定修改，须复核后再操作。");
+        }
+        if let Err(e)=journal.result(&res){ problems.push(format!("执行回执写入失败：{e}")); }
+        let interrupted = res.status==ItemStatus::Partial || res.status==ItemStatus::Cancelled;
         results.push(res);
+        if interrupted || !problems.is_empty() || !settled {break;}
         emit_progress(job_id, &mut seq, (idx + 1) as u64, total, Some(item.title.clone()));
     }
 
+    if results.len()<targets.len() {
+        let rest: Vec<_>=targets[results.len()..].iter().map(|r|ExecutionItemResult{
+            id:r.id.clone(),title:r.title.clone(),status:ItemStatus::Cancelled,bytes:0,message:"上一步未完成，未继续操作。".into()
+        }).collect();
+        if let Err(e)=journal.cancelled(&rest) {problems.push(format!("未执行清单写入失败：{e}"));}
+        results.extend(rest);
+    }
+    if !settled || results.iter().any(|r|matches!(r.status,ItemStatus::Partial|ItemStatus::Failed)) || !problems.is_empty(){plan.state=PlanState::Failed;}
+    else if was_cancelled || results.iter().any(|r|r.status==ItemStatus::Cancelled){plan.state=PlanState::Cancelled;}
+    else {plan.state=PlanState::Completed;}
+    plan.results = results.clone();
+    if let Err(e)=store.write_plan(&plan) { problems.push(format!("最终计划未能落盘，切勿重试：{e}")); }
+    if settled && let Err(e)=lease.release(){problems.push(format!("修改锁未正常释放：{e}"));}
+    if !problems.is_empty() {
+        results.push(ExecutionItemResult{id:"orbit-reconciliation".into(),title:"操作记录需复核".into(),
+            status:ItemStatus::Partial,bytes:0,message:problems.join(" ")});
+    }
     let count = |st: ItemStatus| results.iter().filter(|r| r.status == st).count();
     let (succeeded, failed) = (count(ItemStatus::Success), count(ItemStatus::Failed));
-    plan.state = if was_cancelled { PlanState::Cancelled } else if failed > 0 && succeeded == 0 { PlanState::Failed } else { PlanState::Completed };
-    plan.results = results.clone();
-    let _ = store.write_plan(&plan);
-    let _ = lease.release();
-
     EngineResponse::success(op, Some(job_id.into()), json!(ExecutionSummary {
         plan_id: plan.id, kind: plan.kind,
         reclaimed_bytes: results.iter().filter(|r| r.status == ItemStatus::Success).map(|r| r.bytes).sum(),
@@ -545,6 +611,19 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
 #[cfg(test)]
 mod policy_tests {
     use super::*;
+    #[test]
+    fn invalid_path_arrays_never_remove_silent_protection(){
+        let t=tempfile::tempdir().unwrap();
+        let data=t.path().join("sample ");
+        fs::create_dir(&data).unwrap();
+        let current=UserSettings{custom_protected_paths:vec!["/sample".into()]};
+        for bad in [json!({}),json!({"customProtectedPaths":42}),json!({"customProtectedPaths":[null]}),json!({"customProtectedPaths":[]}),json!({"customProtectedPaths":["/"]}),json!({"customProtectedPaths":[data,""]}),json!({"customProtectedPaths":["/example"],"expectedPaths":[]})]{
+            assert!(protection_update(&bad,t.path(),&current).is_err());
+        }
+        let ok=protection_update(&json!({"customProtectedPaths":[data]}),t.path(),&current).unwrap();
+        assert!(ok.custom_protected_paths[0].ends_with("sample "));
+        assert!(protection_update(&json!({"customProtectedPaths":[],"confirmEmpty":true}),t.path(),&current).unwrap().custom_protected_paths.is_empty());
+    }
     #[test]
     fn damaged_settings_do_not_disable_protection() {
         let dir=tempfile::tempdir().unwrap();

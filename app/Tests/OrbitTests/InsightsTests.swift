@@ -22,6 +22,17 @@ final class InsightsTests: XCTestCase {
         model.tab = .growth
         XCTAssertNil(model.folder)
     }
+    func testDefaultBackupScopeAndHistoryControls() throws {
+        var state = InsightState()
+        state.tab = .backups
+        state.verify = true
+        XCTAssertNil(state.payload["path"])
+        XCTAssertEqual(state.payload["verifyHashes"] as? Bool, false)
+        XCTAssertEqual(state.payload["standardLocations"] as? Bool, true)
+        let pref = try JSONDecoder().decode(GrowthPreferences.self,from:Data(#"{"recording":false,"keepDays":7}"#.utf8))
+        XCTAssertFalse(pref.recording)
+        XCTAssertEqual(pref.keepDays,7)
+    }
     func testDiskReportAndDecliningTrend() throws {
         let report = try JSONDecoder().decode(InsightReport.self, from: Data(#"{"items":[{"title":"Cache","detail":"sample","category":"App","path":"/sample","level":"info","bytes":1,"delta":-3}],"notes":[],"series":[{"day":"2026-12-17","bytes":1}]}"#.utf8))
         XCTAssertEqual(report.items.first?.delta, -3)

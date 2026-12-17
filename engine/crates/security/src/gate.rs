@@ -38,6 +38,10 @@ impl MutationGate {
     }
 
     pub fn claim(&self, plan_id: &str, job_id: &str) -> Result<GateLease> {
+        if plan_id.is_empty() || !plan_id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-') {
+            return Err(SecurityError::InvalidPlan("修改标识无效。".into()));
+        }
+        let _guard=crate::fs_guard::state_lock(&self.gate_dir.join("claim.lock"),false)?;
         let (p, now_boot) = (self.active_path(), current_boot_uuid());
         if p.exists() {
             let old: GateRecord = serde_json::from_slice(&secure_read(&p)?)?;
@@ -67,9 +71,12 @@ impl MutationGate {
 pub struct GateLease { path: PathBuf, plan_id: String, job_id: String, released: bool }
 impl GateLease {
     pub fn release(mut self) -> Result<()> {
-        if !self.released && self.path.exists() {
+        if !self.released {
             let rec: GateRecord = serde_json::from_slice(&secure_read(&self.path)?)?;
-            if rec.plan_id == self.plan_id && rec.job_id == self.job_id { fs::remove_file(&self.path)?; }
+            if rec.plan_id != self.plan_id || rec.job_id != self.job_id || rec.uid!=current_uid() || rec.pid!=std::process::id() {
+                return Err(SecurityError::MutationBlocked("修改锁归属发生变化，请核对。".into()));
+            }
+            fs::remove_file(&self.path)?;
         }
         self.released = true;
         Ok(())

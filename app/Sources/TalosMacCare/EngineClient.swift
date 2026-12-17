@@ -25,12 +25,16 @@ final class EngineClient: @unchecked Sendable {
     private var serveOut: FileHandle?
     private var serveBuf = Data()
 
-    private static let isolatedOps: Set<String> = ["disk-scan", "updates-plan", "execute", "projects-audit", "growth-scan", "ai-depth", "backup-audit", "duplicates-plan", "artifacts-plan", "clean-plan"]
+    private static let isolatedOps: Set<String> = ["settings-save", "growth-save", "growth-clear", "stop-dev-process", "dev-tools", "disk-scan", "updates-plan", "execute", "projects-audit", "growth-scan", "ai-depth", "backup-audit", "duplicates-plan", "artifacts-plan", "clean-plan"]
 
     static let cachedEngineBinary: URL? = {
         let fm = FileManager.default
         // 正式打包应用内优先信任同包签名二进制，防止被外部环境变量劫持
-        if let r = Bundle.main.resourceURL?.appendingPathComponent("Tools/talos-orbit-engine"), fm.isExecutableFile(atPath: r.path) { return r }
+        if let r = Bundle.main.resourceURL?.appendingPathComponent("Tools/talos-orbit-engine"),
+           r.resolvingSymlinksInPath().path == r.standardizedFileURL.path,
+           fm.isExecutableFile(atPath: r.path) { return r }
+        // 已安装应用的引擎缺失时，拒绝从工作目录或外部环境回退。
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
         let sib = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/talos-orbit-engine")
         if fm.isExecutableFile(atPath: sib.path) { return sib }
         let env = ProcessInfo.processInfo.environment

@@ -37,10 +37,23 @@ enum InsightTab: String, CaseIterable, Identifiable {
     var needsFolder: Bool { self == .projects || self == .copies }
     var scoped: Bool { needsFolder || self == .growth || self == .backups }
 }
+/// 引擎提供原始数值，避免从本地化文案和已舍入的容量推算图形。
+struct InsightMetrics: Decodable {
+    let recentBytes, fileCount, rawBytes, packedBytes: UInt64?
+    let analyzedFiles, eligibleFiles, textBytes, imageBytes, audioBytes: UInt64?
+    let duplicateBytes, compactedBytes, compactedDuplicateBytes: UInt64?
+    let packCount, parsedPacks, temporaryBytes, codexBytes, archiveBytes, claudeBytes: UInt64?
+}
+
 struct InsightRow: Decodable {
     let title, detail, category, path, level: String
     let bytes: UInt64
     let delta: Int64?
+    var metrics: InsightMetrics? = nil
+}
+struct GrowthPreferences: Decodable, Equatable {
+    let recording: Bool
+    let keepDays: Int
 }
 struct GrowthPoint: Decodable {
     let day: String
@@ -137,13 +150,33 @@ extension AppState {
             }
         }
     }
+    func loadGrowthPreferences() {
+        Task {
+            do { growthPreferences = try await engine.run(operation: "growth-settings") }
+            catch { bannerError = error.localizedDescription }
+        }
+    }
+    func changeGrowth(recording: Bool? = nil, keepDays: Int? = nil, clear: Bool = false) {
+        guard let settings = growthPreferences, !isUpdatingHistory, !isExecutingMutation, insights.activeTab != .growth else { return }
+        let options: [String: Any] = ["recording": recording ?? settings.recording, "keepDays": keepDays ?? settings.keepDays]
+        let params: [String: Any] = clear ? ["confirmClear": true] : ["preferences": options]
+        isUpdatingHistory = true
+        Task {
+            defer { isUpdatingHistory = false }
+            do {
+                growthPreferences = try await engine.run(operation: clear ? "growth-clear" : "growth-save", payload: params)
+                insights.reports[.growth] = nil
+                toastMessage = clear ? "已清除 Orbit 容量历史，原文件未变。" : "已更新容量记录设置。"
+            } catch { bannerError = error.localizedDescription; loadGrowthPreferences() }
+        }
+    }
     func scheduleGrowth() {
         samplingTask?.cancel()
         samplingTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             while !Task.isCancelled {
                 guard self != nil else { return }
-                if self?.isExecutingMutation == false && self?.insights.job == nil {
+                if self?.isExecutingMutation == false && self?.insights.job == nil && self?.isUpdatingHistory == false && self?.growthPreferences != nil {
                     self?.runInsight(automatic: true)
                 }
                 try? await Task.sleep(for: .seconds(900))

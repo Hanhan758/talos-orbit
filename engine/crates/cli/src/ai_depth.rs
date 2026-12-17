@@ -93,13 +93,23 @@ struct Audit<'a> {
     notes: Vec<String>,
 }
 impl Audit<'_> {
-    fn emit(&mut self, category: &str, title: &str, rel: &str, tot: Totals, detail: String, level: &str) {
+    fn emit(
+        &mut self,
+        (category, title): (&str, &str),
+        rel: &str,
+        tot: Totals,
+        detail: String,
+        level: &str,
+        mut metrics: Value,
+    ) {
         if tot.files == 0 && tot.gaps == 0 && !self.home.join(rel).exists() {
             return;
         }
         let detail = if tot.gaps > 0 { format!("{detail} · {} 项未计入", tot.gaps) } else { detail };
+        metrics["recentBytes"] = json!(tot.new_bytes);
+        metrics["fileCount"] = json!(tot.files);
         self.items.push(json!({"category":category,"title":title,"path":self.home.join(rel).to_string_lossy(),
-            "bytes":tot.bytes,"level":level,"detail":detail}));
+            "bytes":tot.bytes,"level":level,"detail":detail,"metrics":metrics}));
     }
     // 仅从已知根目录向下统计，不跟随符号链接，不跨卷。按磁盘块计量，硬链接只记一次。
     fn collect(&mut self, rel: &str, mut visit: impl FnMut(&Path, &Metadata)) -> Totals {
@@ -173,7 +183,7 @@ impl Audit<'_> {
     fn simple(&mut self, rel: &str, title: &str, category: &str, kind: &str) {
         let t = self.collect(rel, |_, _| {});
         let detail = format!("{kind} · {} 个文件 · 近 7 天新建 {}", t.files, size(t.new_bytes));
-        self.emit(category, title, rel, t, detail, "protected");
+        self.emit((category, title), rel, t, detail, "protected", json!({}));
     }
     fn sessions(&mut self, rel: &str, title: &str) {
         let (mut logs, mut raw, mut packed) = (Vec::new(), 0, 0);
@@ -235,7 +245,26 @@ impl Audit<'_> {
                 self.notes.push(format!("{title} 只统计稳定、可读且在扫描预算内的记录，重复量是下限。"))
             }
         }
-        self.emit("Codex", title, rel, tot, info, "protected");
+        // rawBytes、packedBytes 是磁盘分配量。媒体占比使用成功分析的原始日志长度作分母。
+        self.emit(
+            ("Codex", title),
+            rel,
+            tot,
+            info,
+            "protected",
+            json!({
+                "rawBytes": raw,
+                "packedBytes": packed,
+                "analyzedFiles": n,
+                "eligibleFiles": logs.len(),
+                "textBytes": m.text,
+                "imageBytes": m.images,
+                "audioBytes": m.audio,
+                "duplicateBytes": m.repeat,
+                "compactedBytes": m.compacted,
+                "compactedDuplicateBytes": m.replayed,
+            }),
+        );
     }
 }
 
@@ -618,12 +647,19 @@ impl Audit<'_> {
             ));
         }
         self.emit(
-            "Cursor",
-            "Cursor / Grok Build 快照",
+            ("Cursor", "Cursor / Grok Build 快照"),
             rel,
             tot,
             info,
             if temp > 0 || parsed != packs { "review" } else { "protected" },
+            json!({
+                "packCount": packs,
+                "parsedPacks": parsed,
+                "temporaryBytes": temp,
+                "codexBytes": codex,
+                "archiveBytes": archived,
+                "claudeBytes": claude,
+            }),
         );
     }
 }
@@ -757,6 +793,45 @@ mod tests {
         assert!(root.join("rollout-hidden_title.jsonl").exists());
     }
     #[test]
+    fn chart_metrics_are_numeric_and_separate_disk_blocks_from_recent_log_content() {
+        let h = home();
+        let log = b"{\"type\":\"response_item\",\"image\":\"data:image/png;base64,QUJDRA==\",\"audio\":\"data:audio/mpeg;base64,ZmFrZQ==\"}\n";
+        let compact = b"{\"type\":\"compacted\",\"audio\":\"data:audio/mpeg;base64,ZmFrZQ==\"}\n";
+        let bytes = [log.as_slice(), compact.as_slice()].concat();
+        for rel in [".codex/sessions", ".codex/archived_sessions"] {
+            put(h.join(rel).join("rollout-demo.jsonl"), &bytes);
+            put(h.join(rel).join("rollout-tiny.jsonl.zst"), b"opaque");
+        }
+        put(h.join(".codex/thread_history_1.sqlite"), b"opaque");
+        let output = scan(&h, &Arc::new(AtomicBool::new(false)));
+        let encoded = serde_json::to_vec(&output).unwrap();
+        let report: Value = serde_json::from_slice(&encoded).unwrap();
+        let rows = report["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        for (ix, rel) in [".codex/sessions", ".codex/archived_sessions"].iter().enumerate() {
+            let metrics = &rows[ix]["metrics"];
+            let raw = fs::metadata(h.join(rel).join("rollout-demo.jsonl")).unwrap().blocks() * 512;
+            let packed = fs::metadata(h.join(rel).join("rollout-tiny.jsonl.zst")).unwrap().blocks() * 512;
+            assert_eq!(rows[ix]["bytes"], raw + packed);
+            assert_eq!(metrics["rawBytes"], raw);
+            assert_eq!(metrics["packedBytes"], packed);
+            assert_eq!(metrics["fileCount"], 2);
+            assert_eq!(metrics["analyzedFiles"], 1);
+            assert_eq!(metrics["eligibleFiles"], 1);
+            assert_eq!(metrics["textBytes"], bytes.len());
+            assert_eq!(metrics["imageBytes"], 8);
+            assert_eq!(metrics["audioBytes"], 16);
+            assert_eq!(metrics["duplicateBytes"], 8);
+            assert_eq!(metrics["compactedBytes"], compact.len());
+            assert_eq!(metrics["compactedDuplicateBytes"], 8);
+            assert!(metrics.as_object().unwrap().values().all(Value::is_u64));
+            assert!(metrics["recentBytes"].as_u64().unwrap() <= raw + packed);
+        }
+        assert_eq!(rows[2]["metrics"]["fileCount"], 1);
+        assert!(rows[2]["metrics"].get("textBytes").is_none());
+        assert!(rows[2]["metrics"]["recentBytes"].is_u64());
+    }
+    #[test]
     fn cursor_uses_index_offsets_without_unpacking_conversations() {
         let h = home();
         let root = h.join("Library/Application Support/Cursor/snapshots/stores/a");
@@ -792,9 +867,28 @@ mod tests {
         put(pack.join(".tmp-orphan"), [0u8; 4]);
         let value = scan(&h, &Arc::new(AtomicBool::new(false)));
         assert_eq!(value["items"][0]["level"], "review");
+        let metrics = &value["items"][0]["metrics"];
+        assert_eq!(metrics["fileCount"], 4);
+        assert_eq!(metrics["packCount"], 1);
+        assert_eq!(metrics["parsedPacks"], 1);
+        assert_eq!(metrics["temporaryBytes"], fs::metadata(pack.join(".tmp-orphan")).unwrap().blocks() * 512);
+        assert_eq!(metrics["codexBytes"], 40);
+        assert_eq!(metrics["archiveBytes"], 30);
+        assert_eq!(metrics["claudeBytes"], 20);
+        assert!(metrics.as_object().unwrap().values().all(Value::is_u64));
         assert!(value.to_string().contains("Codex 40 B、归档 30 B、Claude 20 B"), "{value}");
         assert!(!value.to_string().contains("rollout-abc"));
         assert!(pack.join(".tmp-orphan").exists());
+    }
+    #[test]
+    fn empty_cursor_snapshot_chart_has_no_phantom_bytes() {
+        let h = home();
+        fs::create_dir_all(h.join("Library/Application Support/Cursor/snapshots")).unwrap();
+        let report = scan(&h, &Arc::new(AtomicBool::new(false)));
+        let row = &report["items"][0];
+        assert_eq!(row["bytes"], 0);
+        assert_eq!(row["level"], "protected");
+        assert!(row["metrics"].as_object().unwrap().values().all(|n| n.as_u64() == Some(0)));
     }
     #[test]
     fn invalid_indexes_do_not_produce_attribution() {

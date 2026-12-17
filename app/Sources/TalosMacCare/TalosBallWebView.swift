@@ -13,7 +13,7 @@ struct TalosBallWebView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
-        config.preferences.setValue(true, forKey: "allowFileAccessFromFileURLs")
+        config.websiteDataStore = .nonPersistent()
 
         // 在页面脚本执行前注入启动配置，确保 TalosBallRuntime 立即激活原生 RAF 渲染循环
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -34,6 +34,7 @@ struct TalosBallWebView: NSViewRepresentable {
 
         if let htmlURL = locateTalosBallHTML() {
             let folderURL = htmlURL.deletingLastPathComponent()
+            context.coordinator.entry = htmlURL.standardizedFileURL
             webView.loadFileURL(htmlURL, allowingReadAccessTo: folderURL)
         }
         return webView
@@ -54,6 +55,12 @@ struct TalosBallWebView: NSViewRepresentable {
     final class Coordinator: NSObject, WKNavigationDelegate {
         var emotion: String
         var active: Bool
+        var entry: URL?
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let target = action.request.url?.standardizedFileURL
+            decisionHandler(target != nil && target == entry && action.targetFrame?.isMainFrame == true ? .allow : .cancel)
+        }
 
         init(emotion: String, active: Bool) {
             self.emotion = emotion
@@ -79,6 +86,7 @@ struct TalosBallWebView: NSViewRepresentable {
                 return bundled
             }
         }
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
         let devPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Resources/TalosBall/index.html")
         if FileManager.default.fileExists(atPath: devPath.path) {
