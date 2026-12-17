@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 
 enum AppIconVariant: String, CaseIterable, Identifiable {
+    case ring
     case orbit
     case classic
     case happy
@@ -14,6 +15,7 @@ enum AppIconVariant: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .ring: return "TALOS 环"
         case .orbit: return "经典星轨"
         case .classic: return "纯净待机"
         case .happy: return "微笑守护"
@@ -25,6 +27,7 @@ enum AppIconVariant: String, CaseIterable, Identifiable {
 
     var subtitle: String {
         switch self {
+        case .ring: return "正式标志 · 单色"
         case .orbit: return "Orbit 星环 · 奶油白球"
         case .classic: return "原版极简炭黑"
         case .happy: return "笑眼 · 暖光微腮"
@@ -55,7 +58,7 @@ enum AppIconVariant: String, CaseIterable, Identifiable {
         return img
     }
 
-    private static func locateIconURL(fileName: String) -> URL? {
+    static func locateIconURL(fileName: String) -> URL? {
         if let res = Bundle.main.resourceURL {
             let bundled = res.appendingPathComponent("AppIcons/\(fileName)")
             if FileManager.default.fileExists(atPath: bundled.path) { return bundled }
@@ -67,17 +70,52 @@ enum AppIconVariant: String, CaseIterable, Identifiable {
     }
 }
 
+enum OrbitAppearance: String, CaseIterable, Identifiable {
+    case system, light, dark
+
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .system: "跟随系统"
+        case .light: "浅色"
+        case .dark: "深色"
+        }
+    }
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    static var saved: Self {
+        let defaults = UserDefaults.standard
+        if let key = defaults.string(forKey: "orbit.appearance"), let choice = Self(rawValue: key) {
+            return choice
+        }
+        if let old = defaults.object(forKey: "orbit.isDarkMode") as? Bool { return old ? .dark : .light }
+        return .system
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     let engine = EngineClient()
 
-    @Published var selectedPage: SidebarPage = .cockpit
-    @Published var isDarkMode: Bool = UserDefaults.standard.object(forKey: "orbit.isDarkMode") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(isDarkMode, forKey: "orbit.isDarkMode") }
+    @Published var selectedPage: SidebarPage = .cockpit {
+        didSet { if selectedPage != oldValue { confirmationTicket = nil } }
     }
+    @Published var appearance = OrbitAppearance.saved {
+        didSet { UserDefaults.standard.set(appearance.rawValue, forKey: "orbit.appearance") }
+    }
+    @Published var systemScheme: ColorScheme = NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .dark : .light
+    var isDarkMode: Bool { (appearance.scheme ?? systemScheme) == .dark }
+
     @Published var selectedIconVariant: AppIconVariant = {
-        let raw = UserDefaults.standard.string(forKey: "orbit.iconVariant") ?? AppIconVariant.orbit.rawValue
-        return AppIconVariant(rawValue: raw) ?? .orbit
+        let raw = UserDefaults.standard.string(forKey: "orbit.iconVariant") ?? AppIconVariant.ring.rawValue
+        return AppIconVariant(rawValue: raw) ?? .ring
     }() {
         didSet {
             UserDefaults.standard.set(selectedIconVariant.rawValue, forKey: "orbit.iconVariant")
@@ -90,7 +128,10 @@ final class AppState: ObservableObject {
     var theme: TalosTheme { TalosTheme.load(isDark: isDarkMode) }
 
     func applyAppIcon() {
-        if let img = selectedIconVariant.appIconImage {
+        // 默认主题使用包内 ICNS，让 Dock 和 Finder 采用相同的系统外观。
+        if selectedIconVariant == .ring {
+            NSApplication.shared.applicationIconImage = nil
+        } else if let img = selectedIconVariant.appIconImage {
             NSApplication.shared.applicationIconImage = img
         }
     }
@@ -100,11 +141,13 @@ final class AppState: ObservableObject {
     @Published var toastMessage: String?
 
     @Published var status: SystemStatusSnapshot?
-    @Published var cpuHistory: [Double] = []
-    @Published var memHistory: [Double] = []
-    @Published var rxHistory: [Double] = []
-    @Published var txHistory: [Double] = []
+    @Published private(set) var monitorSamples: [MonitorSample] = []
+    var cpuHistory: [Double] { monitorSamples.map(\.cpuPercent) }
+    var memHistory: [Double] { monitorSamples.map(\.memory.usagePercent) }
+    var rxHistory: [Double] { monitorSamples.map { Double($0.network.rxBytesPerSec) / 1024 } }
+    var txHistory: [Double] { monitorSamples.map { Double($0.network.txBytesPerSec) / 1024 } }
     @Published var isWatchingStatus = false
+    private var monitorSession: UUID?
     @Published var isRefreshingStatus = false
     @Published var monitorIntervalMs: Int = {
         let saved = UserDefaults.standard.integer(forKey: "orbit.monitorIntervalMs")
@@ -112,7 +155,7 @@ final class AppState: ObservableObject {
     }() {
         didSet { UserDefaults.standard.set(monitorIntervalMs, forKey: "orbit.monitorIntervalMs") }
     }
-    @Published var processSortByCPU = true
+    @Published var monitorMetric: MonitorMetric = .cpu
 
     @Published var cleanPlan: PlanPayload?
     @Published var selectedCleanIds: Set<String> = []
@@ -121,22 +164,35 @@ final class AppState: ObservableObject {
     @Published var isAuditingAi = false
     @Published var customProtectedPaths: [String] = []
 
-    @Published var diskMode: DiskSubMode = .sunburst
+    var diskMode: DiskSubMode {
+        if case .disk(let mode) = selectedPage { return mode }
+        return .sunburst
+    }
     @Published var diskPath = NSHomeDirectory()
     @Published var diskTrail = [NSHomeDirectory()]
     @Published var diskResult: DiskScanResult?
     @Published var isScanningDisk = false
     @Published var diskScanJobId: String?
-    @Published var selectedDiskPaths: Set<String> = []
+    @Published var selectedDiskPaths: Set<String> = [] {
+        didSet { if selectedDiskPaths != oldValue { confirmationTicket = nil } }
+    }
 
     @Published var artifactsPlan: PlanPayload?
     @Published var selectedArtifactIds: Set<String> = []
     @Published var isScanningArtifacts = false
 
-    @Published var appsSubTab: AppsSubTab = .uninstall
+    var appsSubTab: AppsSubTab {
+        get {
+            if case .apps(let tab) = selectedPage { return tab }
+            return .uninstall
+        }
+        set { selectedPage = .apps(newValue) }
+    }
     @Published var appsBubbleMode = false
     @Published var installedApps: [InstalledApp] = []
-    @Published var selectedAppPaths: Set<String> = []
+    @Published var selectedAppPaths: Set<String> = [] {
+        didSet { if selectedAppPaths != oldValue { confirmationTicket = nil } }
+    }
     @Published var isLoadingApps = false
     @Published var appSearchText = ""
     @Published var orphansPlan: PlanPayload?
@@ -153,6 +209,7 @@ final class AppState: ObservableObject {
     @Published var selectedUpdateIds: Set<String> = []
     @Published var isScanningUpdates = false
 
+    private var confirmationTicket: UUID?
     @Published var pendingConfirmPlan: PlanPayload?
     @Published var pendingConfirmIds: [String] = []
     @Published var isExecutingMutation = false
@@ -168,14 +225,14 @@ final class AppState: ObservableObject {
         applyAppIcon()
         refreshGateStatus()
         startLiveMonitor()
-        // 启动后后台静默预热核心数据，切换任意页面实现 0ms 秒开
+        // 优先获取首页的缓存统计，再预加载其余只读列表。
         Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
             loadUserSettings()
-            loadInstalledApps()
-            loadDevTools()
-            loadDevPorts()
             scanClean()
+            loadInstalledApps()
+            loadDevPorts()
+            loadDevTools()
         }
     }
 
@@ -193,14 +250,38 @@ final class AppState: ObservableObject {
         }
     }
 
+    private var canPresentConfirmation: Bool {
+        pendingConfirmPlan == nil && latestExecutionSummary == nil && !isExecutingMutation && gateStatus?.locked != true
+    }
+
+    private func presentConfirmation(_ plan: PlanPayload, selection: Set<String>? = nil) {
+        guard canPresentConfirmation else { return }
+        confirmationTicket = nil
+        let ids = plan.items.filter { !$0.protected && (selection?.contains($0.id) ?? true) }.map(\.id)
+        guard !ids.isEmpty else {
+            bannerError = "没有可操作的项目，请刷新列表后重新选择。"
+            return
+        }
+        pendingConfirmIds = ids
+        pendingConfirmPlan = plan
+    }
+
     private func prepareConfirm(_ op: String, payload: [String: Any]) {
+        guard canPresentConfirmation else { return }
+        // 仅接受最后一次请求。切页或修改勾选后，即使恢复原选择也不重用旧回包。
+        let ticket = UUID()
+        confirmationTicket = ticket
         bannerError = nil
         Task {
+            guard confirmationTicket == ticket else { return }
+            defer { if confirmationTicket == ticket { confirmationTicket = nil } }
             do {
                 let plan: PlanPayload = try await engine.run(operation: op, payload: payload)
-                pendingConfirmPlan = plan
-                pendingConfirmIds = plan.items.filter { !$0.protected }.map(\.id)
-            } catch { bannerError = error.localizedDescription }
+                guard confirmationTicket == ticket else { return }
+                presentConfirmation(plan)
+            } catch {
+                if confirmationTicket == ticket { bannerError = error.localizedDescription }
+            }
         }
     }
 
@@ -208,8 +289,25 @@ final class AppState: ObservableObject {
     func refreshStatusOnce() { fetch("status", flag: \.isRefreshingStatus) { self.recordStatus($0) } }
     func startLiveMonitor() {
         guard !isWatchingStatus else { return }
+        // 切换采样间隔时，上一条监测流可能稍后才发出停止通知。
+        let session = UUID()
+        monitorSession = session
         isWatchingStatus = true
-        engine.startStatusWatch(intervalMs: monitorIntervalMs, onSnapshot: { [weak self] s in Task { @MainActor in self?.recordStatus(s) } }, onStop: { [weak self] in Task { @MainActor in self?.isWatchingStatus = false } })
+        engine.startStatusWatch(intervalMs: monitorIntervalMs, onSnapshot: { [weak self] snapshot in
+            Task { @MainActor in
+                guard let self, self.monitorSession == session else { return }
+                self.recordStatus(snapshot)
+            }
+        }, onStop: { [weak self] in
+            Task { @MainActor in
+                guard let self, self.monitorSession == session else { return }
+                self.monitorSession = nil
+                self.isWatchingStatus = false
+                self.bannerError = EngineClient.cachedEngineBinary == nil
+                    ? "未找到监测引擎，请检查应用是否完整。"
+                    : "实时监测已中断，请重新连接。"
+            }
+        })
     }
     func updateMonitorInterval(_ ms: Int) {
         monitorIntervalMs = ms
@@ -218,16 +316,24 @@ final class AppState: ObservableObject {
             startLiveMonitor()
         }
     }
-    func stopLiveMonitor() { engine.stopStatusWatch(); isWatchingStatus = false }
-    private func recordStatus(_ s: SystemStatusSnapshot) {
+    func stopLiveMonitor() {
+        monitorSession = nil
+        engine.stopStatusWatch()
+        isWatchingStatus = false
+    }
+    func recordStatus(_ s: SystemStatusSnapshot) {
+        var samples = monitorSamples
+        if samples.count == MonitorSample.capacity { samples.removeFirst() }
+        samples.append(MonitorSample(s))
+        monitorSamples = samples
         status = s
-        func push(_ arr: inout [Double], _ v: Double) { arr.append(v); if arr.count > 40 { arr.removeFirst() } }
-        push(&cpuHistory, s.cpu.usagePercent); push(&memHistory, s.memory.usagePercent)
-        push(&rxHistory, Double(s.network.rxBytesPerSec) / 1024); push(&txHistory, Double(s.network.txBytesPerSec) / 1024)
     }
 
     // 2. 空间气泡
     func scanClean() {
+        guard !isScanningClean else { return }
+        cleanPlan = nil
+        selectedCleanIds.removeAll()
         fetch("clean-plan", flag: \.isScanningClean) { (p: PlanPayload) in
             self.cleanPlan = p
             self.selectedCleanIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
@@ -235,10 +341,11 @@ final class AppState: ObservableObject {
     }
     func openCleanConfirm() {
         guard let p = cleanPlan else { return }
-        let ids = p.items.filter { selectedCleanIds.contains($0.id) && !$0.protected }.map(\.id)
-        if !ids.isEmpty { pendingConfirmPlan = p; pendingConfirmIds = ids }
+        presentConfirmation(p, selection: selectedCleanIds)
     }
     func auditAiAssets() {
+        guard !isAuditingAi else { return }
+        aiAudit = nil
         fetch("ai-assets-audit", flag: \.isAuditingAi) { (r: AiAssetAuditReport) in
             self.aiAudit = r
         }
@@ -281,6 +388,7 @@ final class AppState: ObservableObject {
         let target = path ?? diskPath
         if let old = diskScanJobId { engine.cancelJob(id: old) }
         let jobId = "disk-\(UUID().uuidString.prefix(8))"
+        diskResult = nil
         diskScanJobId = jobId; diskPath = target; selectedDiskPaths.removeAll(); isScanningDisk = true; bannerError = nil
         if diskTrail.last != target {
             if let idx = diskTrail.firstIndex(of: target) { diskTrail = Array(diskTrail.prefix(through: idx)) } else { diskTrail.append(target) }
@@ -289,19 +397,27 @@ final class AppState: ObservableObject {
             defer { if diskScanJobId == jobId { isScanningDisk = false; diskScanJobId = nil } }
             do {
                 let res: DiskScanResult = try await engine.run(operation: "disk-scan", jobId: jobId, payload: ["path": target])
-                if !res.cancelled { diskResult = res }
+                if diskScanJobId == jobId && !res.cancelled { diskResult = res }
             } catch EngineClientError.cancelled { return }
-            catch { bannerError = error.localizedDescription }
+            catch { if diskScanJobId == jobId { bannerError = error.localizedDescription } }
         }
     }
     func goUpDiskDirectory() { guard diskTrail.count > 1 else { return }; diskTrail.removeLast(); if let p = diskTrail.last { scanDisk(path: p) } }
-    func cancelDiskScan() { if let j = diskScanJobId { engine.cancelJob(id: j); isScanningDisk = false; diskScanJobId = nil } }
+    func cancelDiskScan() { if let j = diskScanJobId { engine.cancelJob(id: j); diskResult = nil; isScanningDisk = false; diskScanJobId = nil } }
     func chooseDiskDirectory() {
         let p = NSOpenPanel(); p.canChooseDirectories = true; p.canChooseFiles = false; p.prompt = "分析此目录"
         if p.runModal() == .OK, let u = p.url { diskTrail = [u.path]; scanDisk(path: u.path) }
     }
-    func prepareDiskTrashConfirm() { if !selectedDiskPaths.isEmpty { prepareConfirm("disk-trash-plan", payload: ["root": diskPath, "paths": Array(selectedDiskPaths)]) } }
+    func prepareDiskTrashConfirm() {
+        guard !isScanningDisk, let result = diskResult, !result.cancelled else { return }
+        let paths = result.entries.filter { !$0.protected && selectedDiskPaths.contains($0.path) }.map(\.path)
+        guard !paths.isEmpty else { return }
+        prepareConfirm("disk-trash-plan", payload: ["root": diskPath, "paths": paths])
+    }
     func scanBuildArtifacts() {
+        guard !isScanningArtifacts else { return }
+        artifactsPlan = nil
+        selectedArtifactIds.removeAll()
         fetch("artifacts-plan", flag: \.isScanningArtifacts) { (p: PlanPayload) in
             self.artifactsPlan = p
             self.selectedArtifactIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
@@ -309,14 +425,26 @@ final class AppState: ObservableObject {
     }
     func openArtifactsConfirm() {
         guard let p = artifactsPlan else { return }
-        let ids = p.items.filter { selectedArtifactIds.contains($0.id) && !$0.protected }.map(\.id)
-        if !ids.isEmpty { pendingConfirmPlan = p; pendingConfirmIds = ids }
+        presentConfirmation(p, selection: selectedArtifactIds)
     }
 
     // 4. 应用、开发工具、端口、启动项、更新
-    func loadInstalledApps() { fetch("apps-list", flag: \.isLoadingApps) { (r: AppsListPayload) in self.installedApps = r.apps } }
-    func prepareUninstallConfirm() { if !selectedAppPaths.isEmpty { prepareConfirm("uninstall-plan", payload: ["paths": Array(selectedAppPaths)]) } }
+    func loadInstalledApps() {
+        if selectedPage == .apps(.uninstall) { confirmationTicket = nil }
+        fetch("apps-list", flag: \.isLoadingApps) { (r: AppsListPayload) in self.installedApps = r.apps }
+    }
+    func prepareUninstallConfirm() {
+        guard !isLoadingApps else { return }
+        let paths = installedApps.filter {
+            !$0.protected && !$0.running && selectedAppPaths.contains($0.path)
+        }.map(\.path)
+        guard !paths.isEmpty else { return }
+        prepareConfirm("uninstall-plan", payload: ["paths": paths])
+    }
     func scanOrphans() {
+        guard !isScanningOrphans else { return }
+        orphansPlan = nil
+        selectedOrphanIds.removeAll()
         fetch("orphans-plan", flag: \.isScanningOrphans) { (p: PlanPayload) in
             self.orphansPlan = p
             self.selectedOrphanIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
@@ -324,13 +452,20 @@ final class AppState: ObservableObject {
     }
     func openOrphansConfirm() {
         guard let p = orphansPlan else { return }
-        let ids = p.items.filter { selectedOrphanIds.contains($0.id) && !$0.protected }.map(\.id)
-        if !ids.isEmpty { pendingConfirmPlan = p; pendingConfirmIds = ids }
+        presentConfirmation(p, selection: selectedOrphanIds)
     }
     func loadDevTools() { fetch("dev-tools", flag: \.isLoadingDevTools) { (r: DevToolsPayload) in self.devTools = r.tools; self.mergeUpdatesIntoDevTools() } }
     func loadDevPorts() { fetch("dev-ports", flag: \.isLoadingPorts) { (r: DevPortsPayload) in self.devPorts = r.ports } }
-    func loadStartupItems() { fetch("startup-list", flag: \.isLoadingStartup) { (r: StartupListPayload) in self.startupEntries = r.items } }
-    func prepareStartupToggle(entry: StartupEntry, enable: Bool) { prepareConfirm("startup-plan", payload: ["labels": [entry.label], "enable": enable]) }
+    func loadStartupItems() {
+        if selectedPage == .apps(.startup) { confirmationTicket = nil }
+        fetch("startup-list", flag: \.isLoadingStartup) { (r: StartupListPayload) in self.startupEntries = r.items }
+    }
+    func prepareStartupToggle(entry: StartupEntry, enable: Bool) {
+        guard !isLoadingStartup, startupEntries.contains(where: {
+            $0.id == entry.id && $0.label == entry.label && $0.manageable && $0.enabled != enable
+        }) else { return }
+        prepareConfirm("startup-plan", payload: ["labels": [entry.label], "enable": enable])
+    }
     func stopDevProcess(pid: UInt32) {
         bannerError = nil
         Task {
@@ -343,21 +478,23 @@ final class AppState: ObservableObject {
         }
     }
     func scanAppUpdates() {
+        guard !isScanningUpdates else { return }
+        updatesPlan = nil
+        selectedUpdateIds.removeAll()
+        mergeUpdatesIntoDevTools()
         fetch("updates-plan", flag: \.isScanningUpdates) { (p: PlanPayload) in
             self.updatesPlan = p
-            self.selectedUpdateIds = Set(p.items.map(\.id))
+            self.selectedUpdateIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
             self.mergeUpdatesIntoDevTools()
         }
     }
     func openUpdatesConfirm() {
         guard let p = updatesPlan else { return }
-        let ids = p.items.filter { selectedUpdateIds.contains($0.id) }.map(\.id)
-        if !ids.isEmpty { pendingConfirmPlan = p; pendingConfirmIds = ids }
+        presentConfirmation(p, selection: selectedUpdateIds)
     }
     private func mergeUpdatesIntoDevTools() {
-        guard let plan = updatesPlan else { return }
         var map: [String: String] = [:]
-        for item in plan.items where item.id.hasPrefix("brew-formula-") {
+        for item in updatesPlan?.items ?? [] where item.id.hasPrefix("brew-formula-") {
             let name = item.metadata?.token ?? String(item.id.dropFirst("brew-formula-".count))
             if let ver = item.metadata?.targetVersion, !ver.isEmpty {
                 map[name] = ver
@@ -366,15 +503,17 @@ final class AppState: ObservableObject {
             }
         }
         for i in devTools.indices {
-            if let f = devTools[i].brewFormula, let latest = map[f] {
-                devTools[i].latestVersion = latest; devTools[i].hasUpdate = true
-            }
+            let latest = devTools[i].brewFormula.flatMap { map[$0] }
+            devTools[i].latestVersion = latest
+            devTools[i].hasUpdate = latest != nil
         }
     }
 
     // 5. 统一签名计划执行
     func confirmAndExecutePendingPlan() {
-        guard !isExecutingMutation, let plan = pendingConfirmPlan, !pendingConfirmIds.isEmpty else { return }
+        guard !isExecutingMutation, gateStatus?.locked != true, let plan = pendingConfirmPlan, !pendingConfirmIds.isEmpty else { return }
+        let allowed = Set(plan.items.filter { !$0.protected }.map(\.id))
+        guard Set(pendingConfirmIds).isSubset(of: allowed) else { return }
         let (planId, kind, ids) = (plan.planId, plan.kind, pendingConfirmIds)
         pendingConfirmPlan = nil; pendingConfirmIds = []
         let jobId = "exec-\(UUID().uuidString.prefix(8))"

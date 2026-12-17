@@ -1,80 +1,10 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 1. Sensei 半圆弧形刻度表盘（Arc Gauge）
-
-struct SenseiArcGauge: View {
-    let value: Double
-    let title: String
-    let displayValue: String
-    let subtitle: String
-    let accentColor: Color
-    let theme: TalosTheme
-
-    private let startDeg: Double = 145
-    private let sweepDeg: Double = 250
-
-    var body: some View {
-        let clamped = min(max(value, 0), 1)
-        VStack(spacing: 4) {
-            ZStack {
-                Canvas { ctx, size in
-                    let center = CGPoint(x: size.width / 2, y: size.height / 2 + 4)
-                    let radius = min(size.width, size.height) / 2 - 12
-                    for i in 0...24 {
-                        let frac = Double(i) / 24.0
-                        let rad = (startDeg + frac * sweepDeg) * .pi / 180
-                        let innerR = radius - (i % 6 == 0 ? 7 : 4)
-                        var tick = Path()
-                        tick.move(to: CGPoint(x: center.x + cos(rad) * innerR, y: center.y + sin(rad) * innerR))
-                        tick.addLine(to: CGPoint(x: center.x + cos(rad) * radius, y: center.y + sin(rad) * radius))
-                        ctx.stroke(tick, with: .color(frac <= clamped ? accentColor.opacity(0.9) : theme.borderSubtle.opacity(0.45)), lineWidth: i % 6 == 0 ? 1.8 : 1.0)
-                    }
-                }
-                ArcShape(startAngle: .degrees(startDeg), endAngle: .degrees(startDeg + sweepDeg))
-                    .stroke(theme.borderSubtle.opacity(0.4), style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                    .padding(14).offset(y: 4)
-                ArcShape(startAngle: .degrees(startDeg), endAngle: .degrees(startDeg + max(clamped, 0.01) * sweepDeg))
-                    .stroke(accentColor, style: StrokeStyle(lineWidth: 8, lineCap: .round))
-                    .padding(14).offset(y: 4)
-                    .animation(.spring(response: 0.5, dampingFraction: 0.82), value: clamped)
-                VStack(spacing: 2) {
-                    Text(displayValue)
-                        .font(.system(size: TalosTheme.typeTitleLg, weight: .bold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(theme.textPrimary)
-                        .contentTransition(.numericText())
-                    Text(title)
-                        .font(.system(size: TalosTheme.typeLabelSm, weight: .semibold))
-                        .foregroundStyle(theme.textSecondary)
-                }
-                .offset(y: 6)
-            }
-            .frame(height: 112)
-            Text(subtitle)
-                .font(.system(size: TalosTheme.typeLabelSm).monospacedDigit())
-                .foregroundStyle(theme.textTertiary)
-                .lineLimit(1)
-        }
-        .padding(.vertical, 10).padding(.horizontal, 12)
-        .background(theme.raised)
-        .clipShape(RoundedRectangle(cornerRadius: TalosTheme.radiusSurface, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: TalosTheme.radiusSurface, style: .continuous).stroke(theme.borderSubtle, lineWidth: 1))
-    }
-}
-
-private struct ArcShape: Shape {
-    let startAngle: Angle
-    let endAngle: Angle
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.addArc(center: CGPoint(x: rect.midX, y: rect.midY), radius: min(rect.width, rect.height) / 2, startAngle: startAngle, endAngle: endAngle, clockwise: false)
-        return p
-    }
-}
-
 // MARK: - 2. 微型环形仪表
 
 struct CircularGaugeRing: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let value: Double
     let primaryColor: Color
     let lineWidth: CGFloat
@@ -89,57 +19,12 @@ struct CircularGaugeRing: View {
                 .trim(from: 0, to: clamped)
                 .stroke(primaryColor, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(.spring(response: 0.45, dampingFraction: 0.82), value: clamped)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: clamped)
             Text(centerTitle)
-                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                .font(.system(size: 13, weight: .semibold, design: .rounded).monospacedDigit())
                 .foregroundStyle(theme.textPrimary)
                 .contentTransition(.numericText())
         }
-    }
-}
-
-// MARK: - 3. 实时平滑示波器波形
-
-struct RealtimeAreaChart: View {
-    let series: [Double]
-    var secondarySeries: [Double]? = nil
-    var maxValue: Double = 100
-    let primaryColor: Color
-    var secondaryColor: Color = Color(hex: 0xF7C948)
-    let theme: TalosTheme
-
-    var body: some View {
-        Canvas { ctx, size in
-            guard size.width > 4, size.height > 4 else { return }
-            let denom = max(maxValue, 0.001)
-            for f in [0.25, 0.5, 0.75] {
-                var g = Path()
-                g.move(to: CGPoint(x: 0, y: size.height * f))
-                g.addLine(to: CGPoint(x: size.width, y: size.height * f))
-                ctx.stroke(g, with: .color(theme.borderSubtle.opacity(0.3)), lineWidth: 0.5)
-            }
-            if let sec = secondarySeries, sec.count >= 2 { draw(ctx: &ctx, size: size, data: sec, denom: denom, color: secondaryColor, alpha: 0.14) }
-            if series.count >= 2 { draw(ctx: &ctx, size: size, data: series, denom: denom, color: primaryColor, alpha: 0.25) }
-        }
-        .animation(.easeOut(duration: 0.35), value: series)
-    }
-
-    private func draw(ctx: inout GraphicsContext, size: CGSize, data: [Double], denom: Double, color: Color, alpha: Double) {
-        let stepX = size.width / CGFloat(max(data.count - 1, 1))
-        let pts = data.enumerated().map { i, v in CGPoint(x: CGFloat(i) * stepX, y: size.height - CGFloat(min(max(v / denom, 0), 1)) * (size.height - 6) - 3) }
-        var line = Path()
-        line.move(to: pts[0])
-        for i in 1..<pts.count {
-            let midX = (pts[i - 1].x + pts[i].x) / 2
-            line.addCurve(to: pts[i], control1: CGPoint(x: midX, y: pts[i - 1].y), control2: CGPoint(x: midX, y: pts[i].y))
-        }
-        var fill = line
-        fill.addLine(to: CGPoint(x: pts.last!.x, y: size.height))
-        fill.addLine(to: CGPoint(x: pts[0].x, y: size.height))
-        fill.closeSubpath()
-        ctx.fill(fill, with: .linearGradient(Gradient(colors: [color.opacity(alpha), color.opacity(0)]), startPoint: .zero, endPoint: CGPoint(x: 0, y: size.height)))
-        ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
-        ctx.fill(Path(ellipseIn: CGRect(x: pts.last!.x - 2.5, y: pts.last!.y - 2.5, width: 5, height: 5)), with: .color(color))
     }
 }
 
@@ -155,6 +40,7 @@ struct SunburstSlice: Identifiable {
 }
 
 struct SunburstWheelView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let centerTitle, centerBytes: String
     let canGoUp: Bool
     let slices: [SunburstSlice]
@@ -173,10 +59,12 @@ struct SunburstWheelView: View {
             ZStack {
                 ForEach(slices) { slice in
                     let isHover = hoveredId == slice.id
-                    let wedge = SunburstWedge(innerR: innerR + 4, outerR: outerR + (isHover ? 10 : 0), start: .degrees(slice.startAngle - 90), end: .degrees(slice.endAngle - 90))
-                    wedge.fill(slice.color.opacity(isHover ? 1.0 : 0.86))
+                    let wedge = SunburstWedge(innerR: innerR + 4, outerR: outerR + (isHover && !reduceMotion ? 8 : 0), start: .degrees(slice.startAngle - 90), end: .degrees(slice.endAngle - 90))
+                    wedge.fill(LinearGradient(colors: [slice.color, slice.color.opacity(0.76)], startPoint: .bottomLeading, endPoint: .topTrailing))
+                        .opacity(hoveredId == nil || isHover ? 1 : 0.42)
                         .overlay(wedge.stroke(theme.canvas, lineWidth: 2))
-                        .animation(.spring(response: 0.25, dampingFraction: 0.78), value: isHover)
+                        .contentShape(wedge)
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: isHover)
                         .onHover { hoveredId = $0 ? slice.id : (hoveredId == slice.id ? nil : hoveredId) }
                         .onTapGesture { onSliceTap(slice) }
                         .help("\(slice.name) · \(formatBytes(slice.bytes)) (\(String(format: "%.1f%%", slice.percent)))\(slice.isDir ? " · 点击下钻" : "")")
@@ -219,7 +107,7 @@ private struct SunburstWedge: Shape {
 
 // MARK: - 5. 60fps 物理引力纯色彩色球（零重叠 + 碰撞挤压 + 静止自动休眠）
 
-struct BubbleNode: Identifiable {
+struct BubbleNode: Identifiable, Equatable {
     let id, title, subtitle: String
     let bytes: UInt64
     let color: Color
@@ -240,13 +128,16 @@ final class BubblePhysicsEngine: ObservableObject {
     private var canvasSize: CGSize = .zero
     private var calmFrames = 0
     private var lastHover: String?
+    var settled: Bool { bodies.isEmpty || calmFrames >= 12 }
 
     func sync(nodes: [BubbleNode], in size: CGSize) {
         guard size.width > 40, size.height > 40 else { return }
         canvasSize = size
-        let sorted = Array(nodes.sorted { $0.bytes > $1.bytes }.prefix(22))
+        let sorted = Array(nodes.sorted { $0.bytes > $1.bytes }.prefix(InteractiveBubbleMapView.limit))
         let maxB = max(Double(sorted.first?.bytes ?? 1), 1)
-        let (minR, maxR) = (CGFloat(26), min(size.width, size.height) * 0.165)
+        let footprint = sqrt(size.width * size.height / CGFloat(max(1, sorted.count))) * 0.41
+        let maxR = min(min(size.width, size.height) * 0.21, footprint)
+        let minR = min(maxR, 32)
         let existing = Dictionary(uniqueKeysWithValues: bodies.map { ($0.id, $0) })
         let (cx, cy) = (size.width / 2, size.height / 2)
 
@@ -272,10 +163,11 @@ final class BubblePhysicsEngine: ObservableObject {
     func step(hoveredId: String?) {
         guard !bodies.isEmpty, canvasSize.width > 40, canvasSize.height > 40 else { return }
         if hoveredId != lastHover { lastHover = hoveredId; calmFrames = 0 }
-        if hoveredId == nil && calmFrames > 50 { return }
+        if calmFrames >= 12 { return }
 
+        // 一帧只通知 SwiftUI 一次，避免每次碰撞都触发整组更新。
+        var bodies = self.bodies
         let (cx, cy, n) = (canvasSize.width / 2, canvasSize.height / 2, bodies.count)
-        var energy: CGFloat = 0
 
         for i in 0..<n {
             let dr = (bodies[i].baseRadius * (bodies[i].id == hoveredId ? 1.13 : 1.0) - bodies[i].radius) * 0.22
@@ -285,7 +177,6 @@ final class BubblePhysicsEngine: ObservableObject {
             bodies[i].squish *= 0.78
             bodies[i].x += bodies[i].vx
             bodies[i].y += bodies[i].vy
-            energy += abs(bodies[i].vx) + abs(bodies[i].vy) + abs(dr) + bodies[i].squish
         }
 
         for _ in 0..<4 {
@@ -313,88 +204,101 @@ final class BubblePhysicsEngine: ObservableObject {
             for i in 0..<n {
                 let r = bodies[i].radius
                 bodies[i].x = min(max(bodies[i].x, 12 + r), canvasSize.width - 12 - r)
-                bodies[i].y = min(max(bodies[i].y, 10 + r), canvasSize.height - 86 - r)
+                bodies[i].y = min(max(bodies[i].y, 10 + r), canvasSize.height - 12 - r)
             }
         }
-        calmFrames = (energy < 0.12 && hoveredId == nil) ? calmFrames + 1 : 0
-    }
-}
-
-struct BubbleStageView: View {
-    let nodes: [BubbleNode]
-    let totalBytes: UInt64
-    let subtitle: String
-    let actionTitle: String
-    let disabled: Bool
-    let theme: TalosTheme
-    let onTap: (BubbleNode) -> Void
-    let onAction: () -> Void
-
-    var body: some View {
-        ZStack(alignment: .bottom) {
-            InteractiveBubbleMapView(nodes: nodes, onTap: onTap, theme: theme).padding(16)
-            HStack(spacing: 18) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(formatBytes(totalBytes))
-                        .font(.system(size: TalosTheme.typeTitleLg, weight: .bold).monospacedDigit())
-                        .foregroundStyle(theme.textPrimary).contentTransition(.numericText())
-                    Text(subtitle)
-                        .font(.system(size: TalosTheme.typeLabelSm))
-                        .foregroundStyle(theme.textSecondary)
-                }
-                Button(actionTitle, action: onAction)
-                    .buttonStyle(.borderedProminent).controlSize(.large).disabled(disabled)
-            }
-            .padding(.horizontal, 22).padding(.vertical, 12)
-            .background(.ultraThinMaterial).clipShape(Capsule())
-            .overlay(Capsule().stroke(theme.borderDefault.opacity(0.6), lineWidth: 1))
-            .shadow(color: .black.opacity(0.28), radius: 16, x: 0, y: 8)
-            .padding(.bottom, 22)
+        // 物理力可能互相抵消，按最终位移而非碰撞前速度判断是否静止。
+        let still = zip(self.bodies, bodies).allSatisfy { before, after in
+            abs(before.x - after.x) + abs(before.y - after.y) + abs(before.radius - after.radius) < 0.08
         }
+        self.bodies = bodies
+        calmFrames = still ? calmFrames + 1 : 0
     }
 }
 
 struct InteractiveBubbleMapView: View {
+    static let limit = 22
     let nodes: [BubbleNode]
     let onTap: (BubbleNode) -> Void
     let theme: TalosTheme
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var physics = BubblePhysicsEngine()
     @State private var hoveredId: String?
-    private let frameTimer = Timer.publish(every: 1.0 / 60.0, on: .main, in: .common).autoconnect()
+
+    private struct LayoutInput: Equatable {
+        let nodes: [BubbleNode]
+        let size: CGSize
+        let reduced: Bool
+        let hovered: String?
+    }
 
     var body: some View {
         GeometryReader { geo in
+            let input = LayoutInput(nodes: nodes, size: geo.size, reduced: reduceMotion, hovered: reduceMotion ? nil : hoveredId)
             ZStack {
                 ForEach(physics.bodies) { item in
-                    ZStack {
-                        Circle()
-                            .fill(item.node.selected ? item.node.color : item.node.color.opacity(0.45))
-                            .frame(width: item.radius * 2, height: item.radius * 2)
-                            .rotationEffect(.radians(-item.squishAngle))
-                            .scaleEffect(x: 1.0 - item.squish, y: 1.0 + item.squish * 0.85)
-                            .rotationEffect(.radians(item.squishAngle))
-                        VStack(spacing: 2) {
-                            if let icon = item.node.iconPath, item.radius >= 34 { AppFileIconView(path: icon, size: min(item.radius * 0.6, 34)) }
-                            if item.radius >= 30 {
-                                Text(item.node.title).font(.system(size: item.radius > 54 ? 12 : 10, weight: .semibold)).foregroundStyle(.white).lineLimit(1).frame(maxWidth: item.radius * 1.65)
-                                Text(formatBytes(item.node.bytes)).font(.system(size: item.radius > 54 ? 11 : 9, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(.white)
-                            } else {
-                                Text(formatBytes(item.node.bytes)).font(.system(size: 8, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(.white)
-                            }
+                    bubble(item)
+                        .position(x: item.x, y: item.y)
+                        .onHover { inside in
+                            if inside { hoveredId = item.id }
+                            else if hoveredId == item.id { hoveredId = nil }
                         }
-                    }
-                    .position(x: item.x, y: item.y)
-                    .onHover { hoveredId = $0 ? item.id : (hoveredId == item.id ? nil : hoveredId) }
-                    .onTapGesture { if !item.node.protected { onTap(item.node) } }
-                    .help(item.node.helpText)
                 }
             }
-            .onAppear { physics.sync(nodes: nodes, in: geo.size) }
-            .onChange(of: geo.size) { _, s in physics.sync(nodes: nodes, in: s) }
-            .onChange(of: nodes.map { "\($0.id)-\($0.selected)-\($0.bytes)" }) { _, _ in physics.sync(nodes: nodes, in: geo.size) }
-            .onReceive(frameTimer) { _ in physics.step(hoveredId: hoveredId) }
+            .task(id: input) {
+                physics.sync(nodes: input.nodes, in: input.size)
+                // 关闭动态效果时只呈现最终布局。无交互后不再常驻刷新。
+                for _ in 0..<(input.reduced ? 72 : 180) {
+                    if Task.isCancelled || physics.settled { break }
+                    physics.step(hoveredId: input.hovered)
+                    if !input.reduced { try? await Task.sleep(for: .milliseconds(16)) }
+                }
+            }
         }
+    }
+
+    private func bubble(_ item: PlacedBubble) -> some View {
+        let node = item.node
+        let selected = node.selected && !node.protected
+        let color = node.protected ? theme.borderStrong : node.color
+        let state = node.protected ? "受保护" : (selected ? "已选择" : "未选择")
+        return Button {
+            if !node.protected { onTap(node) }
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(selected ? color : theme.raised)
+                    .overlay(Circle().strokeBorder(color, lineWidth: hoveredId == node.id ? 4 : 2))
+                    .rotationEffect(.radians(-item.squishAngle))
+                    .scaleEffect(x: 1 - item.squish, y: 1 + item.squish * 0.85)
+                    .rotationEffect(.radians(item.squishAngle))
+                VStack(spacing: 4) {
+                    if let icon = node.iconPath, item.radius >= 48 {
+                        AppFileIconView(path: icon, size: min(item.radius * 0.6, 32))
+                    }
+                    if item.radius >= 36 {
+                        Text(displayPath(node.title)).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                    }
+                    Text(formatBytes(node.bytes)).lineLimit(1).monospacedDigit()
+                }
+                .font(.system(size: 13)).foregroundStyle(selected ? theme.accentText : theme.textPrimary)
+                .frame(width: item.radius * 1.7)
+            }
+            .frame(width: item.radius * 2, height: item.radius * 2)
+            .overlay(alignment: .topTrailing) {
+                if selected || node.protected {
+                    Image(systemName: node.protected ? "lock.circle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 20)).foregroundStyle(node.protected ? theme.textSecondary : color)
+                        .background(theme.raised, in: Circle()).padding(item.radius * 0.08)
+                }
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(node.title)，\(formatBytes(node.bytes))，\(state)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(displayPath(node.helpText) + "\n" + state)
     }
 }
 
@@ -406,11 +310,10 @@ struct TalosBallLoadingView: View {
     var emotion: String = "40" // 默认 '40' 检索资料（六环高速旋转+眼神扫视）
     var active: Bool = true
     var ballSize: CGFloat = 148
-    var accent: Color = Color(hex: 0x38B6FF)
     let theme: TalosTheme
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 16) {
             TalosBallWebView(isDark: isDark, emotion: emotion, active: active)
                 .frame(width: ballSize, height: ballSize)
 
@@ -418,32 +321,8 @@ struct TalosBallLoadingView: View {
                 Text(title)
                     .font(.system(size: TalosTheme.typeBodyMd, weight: .semibold))
                     .foregroundStyle(theme.textSecondary)
+                    .multilineTextAlignment(.center)
             }
-        }
-    }
-}
-
-struct RadarPulseRings: View {
-    let active: Bool
-    let color: Color
-    @State private var pulse = false
-
-    var body: some View {
-        ZStack {
-            ForEach(0..<3, id: \.self) { idx in
-                let scale: CGFloat = active ? (pulse ? 1.55 + CGFloat(idx) * 0.18 : 0.92) : 1.0 + CGFloat(idx) * 0.08
-                let opacity: Double = active ? (pulse ? 0.0 : 0.7) : 0.18
-                Circle()
-                    .stroke(color.opacity(active ? 0.35 : 0.12), lineWidth: 1.5)
-                    .scaleEffect(scale)
-                    .opacity(opacity)
-                    .animation(active ? .easeOut(duration: 2.0).repeatForever(autoreverses: false).delay(Double(idx) * 0.55) : .easeInOut(duration: 0.4), value: pulse)
-            }
-        }
-        .onAppear { pulse = active }
-        .onChange(of: active) { _, on in
-            pulse = false
-            if on { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { pulse = true } }
         }
     }
 }
