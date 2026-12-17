@@ -20,7 +20,7 @@ struct TalosMacCareApp: App {
     @StateObject private var state = AppState()
 
     var body: some Scene {
-        WindowGroup("TALOS Orbit", id: "main-window") {
+        Window("TALOS Orbit", id: "main-window") {
             MainWindowView(state: state)
                 .frame(minWidth: 980, minHeight: 660)
                 .onAppear {
@@ -32,14 +32,14 @@ struct TalosMacCareApp: App {
                     state.bootstrap()
                 }
         }
-        .windowStyle(.titleBar)
-        .defaultSize(width: 1160, height: 760)
+        .windowToolbarStyle(.unified)
+        .defaultSize(width: 1096, height: 696)
 
         // 模块 5：macOS 原生菜单栏常驻迷你 HUD
         MenuBarExtra {
             MenuBarHUDView(state: state)
         } label: {
-            let cpuText = state.status.map { "\(Int($0.cpu.usagePercent))%" } ?? ""
+            let cpuText = state.isWatchingStatus ? state.status.map { "\(Int($0.cpu.usagePercent))%" } ?? "" : ""
             if state.useTalosBallMenuBarIcon, let mbImg = state.selectedIconVariant.menuBarIconImage {
                 HStack(spacing: 4) {
                     Image(nsImage: mbImg)

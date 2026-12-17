@@ -3,170 +3,381 @@ import SwiftUI
 
 struct CleanView: View {
     @ObservedObject var state: AppState
-    @State private var showAiAudit = false
-    private let legend: [(String, Color)] = [("智能体开发缓存", Color(hex: 0xB28DFF)), ("开发者工具缓存", Color(hex: 0x5B9BFF)), ("系统与应用缓存", Color(hex: 0x4ECDC4))]
+    @State private var filter: CacheGroup = .all
 
     var body: some View {
         let t = state.theme
-        VStack(spacing: 0) {
-            if showAiAudit {
-                aiAuditPane(t)
-            } else if let plan = state.cleanPlan, !state.isScanningClean {
-                let chosen = plan.items.filter { state.selectedCleanIds.contains($0.id) && !$0.protected }
-                let chosenBytes = chosen.reduce(UInt64(0)) { $0 + $1.bytes }
-
-                HStack(spacing: 12) {
-                    ForEach(legend, id: \.0) { name, color in
-                        let bytes = plan.items.filter { ($0.group ?? "系统与应用缓存") == name }.reduce(UInt64(0)) { $0 + $1.bytes }
-                        HStack(spacing: 6) {
-                            Circle().fill(color).frame(width: 9, height: 9)
-                            Text(name).font(.system(size: TalosTheme.typeLabelSm, weight: .medium)).foregroundStyle(t.textSecondary)
-                            Text(formatBytes(bytes)).font(.system(size: TalosTheme.typeLabelSm, weight: .bold).monospacedDigit()).foregroundStyle(t.textPrimary)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 5).background(t.raised).clipShape(Capsule())
-                    }
-                    Spacer()
-                    Button {
-                        showAiAudit = true
-                        if state.aiAudit == nil { state.auditAiAssets() }
-                    } label: {
-                        Label("AI 资产体检", systemImage: "cpu.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .help("只读盘点本机大模型权重、Agent 记忆库（永久保护）与可清理缓存占比")
-
-                    Label("资产黑名单已启用", systemImage: "shield.checkered").font(.system(size: TalosTheme.typeLabelSm)).foregroundStyle(t.accent)
-                        .help("严禁触碰记忆库、对话历史、Skills/配置、凭据与本地大模型权重，统一走废纸篓可恢复")
-                    Button("重新扫描") { state.scanClean() }.buttonStyle(.bordered).controlSize(.small)
+        VStack(alignment: .leading, spacing: 16) {
+            if state.selectedPage == .ai {
+                OrbitPageHeader(title: SidebarPage.ai.title, subtitle: "区分需要保留的模型、对话记录和可重建缓存。", theme: t) {
+                    Button { state.auditAiAssets() } label: { Label("重新体检", systemImage: "arrow.clockwise") }
+                        .disabled(state.isAuditingAi)
                 }
-                .padding(.horizontal, 22).padding(.vertical, 12)
-
-                if plan.items.isEmpty {
-                    VStack(spacing: 12) {
-                        Image(systemName: "checkmark.seal.fill").font(.system(size: 48)).foregroundStyle(Color(hex: 0x4ECDC4))
-                        Text("当前没有发现可安全释放的缓存气泡").font(.headline).foregroundStyle(t.textSecondary)
-                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if state.isAuditingAi {
+                    StoragePlaceholder(title: "正在统计 AI 资产占用…", scanning: true, theme: t)
+                } else if let report = state.aiAudit {
+                    AssetReportView(report: report, theme: t) {
+                        filter = .agent
+                        state.selectedPage = .clean
+                    }
                 } else {
-                    let bubbles = plan.items.enumerated().map { idx, item in
-                        BubbleNode(id: item.id, title: item.title, subtitle: item.group ?? "缓存", bytes: item.bytes, color: TalosTheme.richPalette[idx % TalosTheme.richPalette.count], selected: state.selectedCleanIds.contains(item.id), protected: item.protected, helpText: "\(item.title)\n分类：\(item.group ?? "缓存")\n大小：\(formatBytes(item.bytes))\n\(item.reason ?? "")", iconPath: nil)
-                    }
-                    BubbleStageView(
-                        nodes: bubbles, totalBytes: chosenBytes,
-                        subtitle: "已点亮 \(chosen.count) / \(plan.items.count) 枚彩色球（移入废纸篓可恢复）",
-                        actionTitle: "确认清理", disabled: chosen.isEmpty || state.isExecutingMutation, theme: t,
-                        onTap: { if state.selectedCleanIds.contains($0.id) { state.selectedCleanIds.remove($0.id) } else { state.selectedCleanIds.insert($0.id) } },
-                        onAction: { state.openCleanConfirm() }
-                    )
+                    StoragePlaceholder(title: "未获得体检结果，请重新体检", theme: t)
                 }
+            } else if state.isScanningClean {
+                StoragePlaceholder(title: "正在扫描缓存与日志…", scanning: true, theme: t)
+            } else if let plan = state.cleanPlan {
+                StoragePlanView(plan: plan, selection: $state.selectedCleanIds, filter: $filter, theme: t,
+                                readOnly: state.isExecutingMutation || state.gateStatus?.locked == true,
+                                scanningDisabled: state.isExecutingMutation, onScan: state.scanClean,
+                                onConfirm: state.openCleanConfirm)
             } else {
-                VStack(spacing: 22) {
-                    TalosBallLoadingView(title: state.isScanningClean ? "正在探测智能体与开发者空间气泡..." : "探测可安全释放的缓存气泡宇宙", isDark: state.isDarkMode, emotion: state.isScanningClean ? "40" : "03", active: true, ballSize: 176, accent: Color(hex: 0xC86BFA), theme: t)
-                    Button(state.isScanningClean ? "扫描中..." : "开始空间扫描") { state.scanClean() }.buttonStyle(.borderedProminent).controlSize(.large).disabled(state.isScanningClean)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                OrbitPageHeader(title: SidebarPage.clean.title, subtitle: "按来源查看占用，逐项核对后再清理。", theme: t) {
+                    Button("扫描缓存") { state.scanClean() }.buttonStyle(OrbitPrimaryButton(theme: t))
+                        .disabled(state.isExecutingMutation)
+                }
+                StoragePlaceholder(title: "点击「扫描缓存」查看可清理的项目", theme: t)
             }
         }
+        .padding(state.selectedPage == .ai || state.cleanPlan == nil ? 24 : 0)
+        .onChange(of: state.selectedPage, initial: true) { _, page in
+            guard page == .ai else { return }
+            filter = .all
+            if state.aiAudit == nil && !state.isAuditingAi { state.auditAiAssets() }
+        }
     }
+}
 
-    @ViewBuilder
-    private func aiAuditPane(_ t: TalosTheme) -> some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 12) {
-                Button {
-                    showAiAudit = false
-                } label: {
-                    Label("返回空间气泡", systemImage: "chevron.left")
+func storageIcon(_ symbol: String, _ color: Color) -> some View {
+    Image(systemName: symbol)
+        .font(.system(size: 18, weight: .medium)).foregroundStyle(color)
+        .frame(width: 38, height: 38)
+        .background(color.opacity(0.13), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityHidden(true)
+}
+
+private struct AssetReportView: View {
+    let report: AiAssetAuditReport
+    let theme: TalosTheme
+    let showCaches: () -> Void
+
+    var body: some View {
+        let mint = theme.viz(2)
+        let protected = Dictionary(grouping: report.items.filter(\.protected), by: \.category)
+        let categories = protected.keys.sorted()
+        let caches = report.items.filter { !$0.protected }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("清理时自动跳过", systemImage: "lock.fill")
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(mint)
+                        Text(formatBytes(report.protectedBytes))
+                            .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundStyle(theme.textPrimary)
+                    }
+                    Spacer()
+                    Image(systemName: "checkmark.shield").font(.system(size: 60)).foregroundStyle(mint)
+                        .accessibilityHidden(true)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .padding(.horizontal, 24).padding(.vertical, 20)
+                .background(LinearGradient(colors: [.clear, mint.opacity(0.14)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing))
+                .talosCard(theme, padding: 0)
 
-                Text("AI 资产全景体检（只读）")
-                    .font(.system(size: TalosTheme.typeTitleSm, weight: .bold))
-                    .foregroundStyle(t.textPrimary)
-                Spacer()
-                Button(state.isAuditingAi ? "体检中..." : "重新体检") { state.auditAiAssets() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(state.isAuditingAi)
-            }
-            .padding(.horizontal, 22).padding(.vertical, 12)
-            Divider().opacity(0.35)
-
-            if state.isAuditingAi {
-                TalosBallLoadingView(title: "正在盘点本机大模型权重、Agent 记忆库与缓存...", isDark: state.isDarkMode, emotion: "40", ballSize: 156, accent: Color(hex: 0xB28DFF), theme: t)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let report = state.aiAudit {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack(spacing: 14) {
-                            auditMetricCard(title: "永久受保护资产", value: formatBytes(report.protectedBytes), subtitle: "模型权重 / 记忆库 / 配置（绝不误删）", color: Color(hex: 0x2EC4B6), theme: t)
-                            auditMetricCard(title: "可安全释放 AI 缓存", value: formatBytes(report.cleanableBytes), subtitle: "浏览器内核 / 渲染缓存 / 运行日志", color: Color(hex: 0xC86BFA), theme: t)
-                            auditMetricCard(title: "AI 资产总占用", value: formatBytes(report.totalBytes), subtitle: "共发现 \(report.items.count) 处资产目录", color: Color(hex: 0x38B6FF), theme: t)
-                        }
-
-                        if report.items.isEmpty {
-                            Text("暂未在本机检测到常见 AI 模型权重或智能体缓存目录。")
-                                .font(.system(size: TalosTheme.typeBodyMd))
-                                .foregroundStyle(t.textSecondary)
-                                .padding(.top, 20)
-                        } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 12)], spacing: 12) {
-                                ForEach(report.items) { item in
-                                    let accent = item.protected ? Color(hex: 0x2EC4B6) : Color(hex: 0xC86BFA)
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        HStack(spacing: 8) {
-                                            Image(systemName: item.protected ? "lock.shield.fill" : "bubbles.and.sparkles.fill")
-                                                .foregroundStyle(accent)
-                                            Text(item.name)
-                                                .font(.system(size: TalosTheme.typeBodyMd, weight: .semibold))
-                                                .foregroundStyle(t.textPrimary)
-                                                .lineLimit(1)
-                                            Spacer()
-                                            Text(formatBytes(item.bytes))
-                                                .font(.system(size: TalosTheme.typeLabelMd, weight: .bold, design: .rounded).monospacedDigit())
-                                                .foregroundStyle(accent)
-                                        }
-                                        Text(item.note)
-                                            .font(.system(size: TalosTheme.typeLabelSm))
-                                            .foregroundStyle(t.textSecondary)
-                                            .lineLimit(2)
-                                        HStack {
-                                            Text(item.path)
-                                                .font(.system(size: 11, design: .monospaced))
-                                                .foregroundStyle(t.textTertiary)
-                                                .lineLimit(1)
-                                                .truncationMode(.middle)
-                                            Spacer()
-                                            Button("定位") {
-                                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
-                                            }
-                                            .buttonStyle(.borderless)
-                                            .font(.system(size: TalosTheme.typeLabelSm, weight: .medium))
-                                        }
+                if protected.isEmpty {
+                    Text("本次体检未发现受保护的 AI 资产。").foregroundStyle(theme.textSecondary)
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(categories, id: \.self) { key in
+                            let items = protected[key] ?? []
+                            let icon = key.contains("记忆") ? "bubble.left.and.bubble.right" : (key.contains("配置") ? "key" : "shippingbox")
+                            if key != categories.first { Divider() }
+                            DisclosureGroup {
+                                assetDetails(items)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    storageIcon(icon, mint)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(key).fontWeight(.semibold)
+                                        Text(items.map(\.name).joined(separator: " · "))
+                                            .font(.system(size: 13)).foregroundStyle(theme.textSecondary)
+                                            .lineLimit(1).truncationMode(.tail)
                                     }
-                                    .talosCard(t, padding: 14)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    Text(formatBytes(items.reduce(0) { $0 + $1.bytes })).monospacedDigit().fixedSize()
+                                    Image(systemName: "lock").foregroundStyle(mint).accessibilityLabel("受保护")
                                 }
+                                .padding(.vertical, 12)
                             }
                         }
                     }
-                    .padding(22)
+                    .padding(.horizontal, 20).padding(.vertical, 4)
+                    .talosCard(theme, padding: 0)
                 }
-            } else {
-                VStack(spacing: 14) {
-                    Text("点击「重新体检」盘点本机 AI 资产与可清理缓存").foregroundStyle(t.textSecondary)
-                    Button("开始体检") { state.auditAiAssets() }.buttonStyle(.borderedProminent)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                HStack(alignment: .top, spacing: 16) {
+                    DisclosureGroup {
+                        assetDetails(caches)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("可清理的智能体缓存").fontWeight(.semibold)
+                            Text("\(formatBytes(report.cleanableBytes)) · 可选项目以缓存扫描结果为准")
+                                .font(.system(size: 13)).foregroundStyle(theme.textSecondary)
+                        }
+                    }
+                    .disabled(caches.isEmpty)
+                    Spacer(minLength: 0)
+                    Button(action: showCaches) { Label("查看缓存", systemImage: "arrow.right") }
+                        .controlSize(.large)
+                }
+                .talosCard(theme)
+                Text("本次只读体检共统计 \(report.items.count) 项，占用 \(formatBytes(report.totalBytes))。")
+                    .font(.system(size: 13)).foregroundStyle(theme.textSecondary)
+            }
+            .font(.system(size: 14)).foregroundStyle(theme.textPrimary)
+            .padding(1)
+        }
+    }
+
+    private func assetDetails(_ items: [AiAssetEntry]) -> some View {
+        ForEach(items) { item in
+            Divider()
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.name).fontWeight(.medium)
+                    Text(item.note.replacingOccurrences(of: "空间气泡", with: SidebarPage.clean.title))
+                        .foregroundStyle(theme.textSecondary)
+                    Text(displayPath(item.path)).foregroundStyle(theme.textTertiary)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Text(formatBytes(item.bytes)).monospacedDigit().fixedSize()
+                Button("定位") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
+                }
+                .help("在访达中显示\(item.name)")
+            }
+            .font(.system(size: 13)).padding(.vertical, 8)
+        }
+    }
+}
+
+// MARK: - 缓存与构建产物共用选择和确认流程
+
+enum CacheGroup: String, CaseIterable {
+    case all = "全部", developer = "开发工具", agent = "智能体", app = "应用"
+
+    init(_ item: PlanItem) {
+        switch item.group {
+        case "智能体开发缓存": self = .agent
+        case "开发者工具缓存": self = .developer
+        default: self = .app
+        }
+    }
+}
+
+struct StoragePlanView: View {
+    let plan: PlanPayload
+    @Binding var selection: Set<String>
+    @Binding var filter: CacheGroup
+    let theme: TalosTheme
+    let readOnly: Bool
+    let scanningDisabled: Bool
+    let onScan: () -> Void
+    let onConfirm: () -> Void
+    @State private var bubbles = false
+    @State private var showInspector = true
+    @State private var inspectedID: String?
+    @State private var scope: Scope = .all
+    private var isArtifacts: Bool { plan.kind == "build-artifacts" }
+
+    private enum Scope { case all, selected, download }
+
+    var body: some View {
+        let source = filter == .all ? plan.items : plan.items.filter { CacheGroup($0) == filter }
+        let sourceCount = source.lazy.filter { !$0.protected && selection.contains($0.id) }.count
+        let filtered = source.filter { item in
+            switch scope {
+            case .all: true
+            case .selected: !item.protected && selection.contains(item.id)
+            case .download: CleanupImpact(item).needsNetwork
+            }
+        }
+        // 核对始终基于完整清单。分类、表格高亮、气泡数量上限都不会改变勾选。
+        let visible = bubbles ? Array(filtered.prefix(InteractiveBubbleMapView.limit)) : filtered
+        let selected = plan.items.filter { !$0.protected && selection.contains($0.id) }
+        let hidden = selected.count - visible.lazy.filter { !$0.protected && selection.contains($0.id) }.count
+        GeometryReader { proxy in
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    filters(source: source, sourceCount: sourceCount)
+                    if visible.isEmpty {
+                        StoragePlaceholder(title: emptyLabel, theme: theme)
+                    } else if bubbles {
+                        InteractiveBubbleMapView(nodes: visible.map(bubble), onTap: { node in
+                            guard !node.protected && !readOnly else { return }
+                            if !selection.insert(node.id).inserted { selection.remove(node.id) }
+                        }, theme: theme)
+                        .disabled(readOnly).padding(12)
+                    } else {
+                        CleanupTable(items: visible, inspectedID: $inspectedID, selection: $selection,
+                                     readOnly: readOnly, theme: theme)
+                    }
+                    if !plan.items.isEmpty {
+                        footer(selected: selected, hidden: hidden, limited: visible.count < filtered.count)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showInspector && !bubbles && !visible.isEmpty {
+                    Divider()
+                    if let item = visible.first(where: { $0.id == inspectedID }) ?? visible.first {
+                        CleanupInspector(item: item, selection: $selection, readOnly: readOnly, theme: theme)
+                            .frame(width: min(252, max(210, proxy.size.width * 0.28)))
+                    }
+                }
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button(action: onScan) { Label("重新扫描", systemImage: "arrow.clockwise") }
+                    .help("重新扫描").disabled(scanningDisabled)
+                Button { bubbles.toggle() } label: {
+                    Label(bubbles ? "显示列表" : "显示气泡", systemImage: bubbles ? "list.bullet" : "bubbles.and.sparkles")
+                }.help(bubbles ? "显示列表" : "显示气泡")
+                Button {
+                    if bubbles { bubbles = false; showInspector = true } else { showInspector.toggle() }
+                } label: {
+                    Label(showInspector && !bubbles ? "隐藏检查器" : "显示检查器", systemImage: "sidebar.right")
+                }.help(showInspector && !bubbles ? "隐藏检查器" : "显示检查器")
             }
         }
     }
 
-    private func auditMetricCard(title: String, value: String, subtitle: String, color: Color, theme t: TalosTheme) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title).font(.system(size: TalosTheme.typeLabelSm, weight: .semibold)).foregroundStyle(t.textSecondary)
-            Text(value).font(.system(size: 24, weight: .bold, design: .rounded).monospacedDigit()).foregroundStyle(color)
-            Text(subtitle).font(.system(size: TalosTheme.typeLabelSm)).foregroundStyle(t.textTertiary).lineLimit(1)
+    private var emptyLabel: String {
+        if plan.items.isEmpty { return isArtifacts ? "未发现符合条件的构建产物" : "未发现可清理的缓存" }
+        switch scope {
+        case .selected: return "当前分类没有已选项目"
+        case .download: return "当前分类没有标注为需下载的项目"
+        case .all: return "未发现\(filter.rawValue)缓存"
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .talosCard(t, padding: 14)
+    }
+
+    private func filters(source: [PlanItem], sourceCount: Int) -> some View {
+        HStack(spacing: 10) {
+            Picker("显示", selection: $scope) {
+                Text("全部 \(source.count)").tag(Scope.all)
+                Text("已选 \(sourceCount)").tag(Scope.selected)
+                Text("需下载").tag(Scope.download)
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            if !isArtifacts {
+                Menu {
+                    Picker("来源", selection: $filter) {
+                        ForEach(CacheGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                } label: {
+                    Label(filter == .all ? "来源" : filter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                }
+                .fixedSize().help("按缓存来源筛选")
+            }
+            Spacer(minLength: 0)
+            Text("扫描到 \(formatBytes(plan.totalBytes))")
+                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+    }
+
+    private func footer(selected: [PlanItem], hidden: Int, limited: Bool) -> some View {
+        let defaults = plan.items.filter { !$0.protected && $0.selectedByDefault }.map(\.id)
+        return VStack(alignment: .leading, spacing: 8) {
+            if hidden > 0 || limited {
+                Button(hidden > 0 ? "已选项目中有 \(hidden) 项未显示，查看全部" : "查看全部 \(plan.items.count) 项") {
+                    filter = .all
+                    scope = .all
+                    bubbles = false
+                }.buttonStyle(.link).font(.callout)
+            }
+            HStack(spacing: 12) {
+                Label("已选 \(selected.count) 项", systemImage: "checklist").foregroundStyle(.secondary)
+                Text(formatBytes(selected.reduce(0) { $0 + $1.bytes })).fontWeight(.semibold).monospacedDigit()
+                Spacer(minLength: 0)
+                Button(selected.isEmpty ? "选择默认项" : "清空选择") {
+                    selection = selected.isEmpty ? Set(defaults) : []
+                }.buttonStyle(.link).disabled(readOnly || (selected.isEmpty && defaults.isEmpty))
+                Button("核对所选…", action: onConfirm)
+                    .buttonStyle(.borderedProminent).disabled(readOnly || selected.isEmpty)
+                    .help("核对后再次确认才会移入废纸篓")
+            }
+        }
+        .padding(16).background(.regularMaterial)
+    }
+
+    private func bubble(_ item: PlanItem) -> BubbleNode {
+        let tip = [item.title, item.category, formatBytes(item.bytes), CleanupImpact(item).rawValue, item.reason]
+            .compactMap { $0 }.joined(separator: "\n")
+        return BubbleNode(id: item.id, title: item.title, subtitle: item.category, bytes: item.bytes,
+                          color: theme.seriesColor(item.category), selected: !item.protected && selection.contains(item.id),
+                          protected: item.protected, helpText: tip, iconPath: nil)
+    }
+}
+
+struct OrbitPageHeader<Actions: View>: View {
+    let title: String
+    let subtitle: String
+    let theme: TalosTheme
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Text(subtitle).font(.body).foregroundStyle(theme.textSecondary)
+            Spacer(minLength: 0)
+            HStack(spacing: 12) { actions() }
+                .controlSize(.large)
+                .fixedSize()
+        }
+    }
+}
+
+struct StoragePlaceholder: View {
+    let title: String
+    var scanning = false
+    let theme: TalosTheme
+
+    var body: some View {
+        TalosBallLoadingView(title: title, isDark: theme.isDark, emotion: scanning ? "40" : "02",
+                             ballSize: 144, theme: theme)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct StorageSelectionBar: View {
+    let count: Int
+    let bytes: UInt64
+    let readOnly: Bool
+    let theme: TalosTheme
+    let onClear: () -> Void
+    let onConfirm: () -> Void
+    var onReset: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("全部已选 \(count) 项").font(.system(size: 13)).foregroundStyle(theme.textSecondary)
+                Text(formatBytes(bytes)).font(.system(size: 24, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(theme.textPrimary)
+            }
+            Spacer()
+            if count == 0 {
+                Button("选择默认项") { onReset?() }.buttonStyle(.borderless).disabled(readOnly || onReset == nil)
+            } else {
+                Button("清空选择", action: onClear).buttonStyle(.borderless).disabled(count == 0 || readOnly)
+            }
+            Button(action: onConfirm) { Label("核对所选项目", systemImage: "checklist") }
+                .buttonStyle(OrbitPrimaryButton(theme: theme))
+                .disabled(count == 0 || readOnly)
+        }
+        .font(.system(size: 14))
+        .padding(.horizontal, 20).padding(.vertical, 14)
+        .talosCard(theme, padding: 0)
     }
 }

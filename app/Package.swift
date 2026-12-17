@@ -17,6 +17,7 @@ let package = Package(
             name: "TalosAskpass",
             path: "Sources/TalosAskpass"
         ),
+        .testTarget(name: "OrbitTests", dependencies: ["TalosMacCare"]),
     ],
     swiftLanguageModes: [.v5]
 )

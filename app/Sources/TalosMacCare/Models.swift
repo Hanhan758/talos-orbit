@@ -1,23 +1,63 @@
 import Foundation
 
-enum SidebarPage: String, CaseIterable, Identifiable {
-    case cockpit, clean, disk, apps, settings
+// 侧栏、驾驶舱快捷入口与菜单栏共用同一个目的地。
+enum SidebarPage: Hashable {
+    case cockpit, monitor, clean, ai, disk(DiskSubMode), apps(AppsSubTab), settings
+
+    var sidebarItem: SidebarPage {
+        switch self {
+        case .apps(.orphans), .apps(.startup): .apps(.uninstall)
+        case .apps(.updates): .apps(.devTools)
+        default: self
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .cockpit: "概览"
+        case .monitor: "系统监测"
+        case .ai: "AI 资产"
+        case .clean: "缓存清理"
+        case .disk(let mode): mode.title
+        case .apps(let tab): tab.title
+        case .settings: "设置"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .cockpit: "macbook"
+        case .monitor: "waveform.path.ecg"
+        case .ai: "lock.shield"
+        case .clean: "sparkles"
+        case .disk(.sunburst): "internaldrive"
+        case .disk(.artifacts): "shippingbox"
+        case .apps(.uninstall): "square.grid.2x2"
+        case .apps(.orphans): "archivebox"
+        case .apps(.devTools): "hammer"
+        case .apps(.ports): "network"
+        case .apps(.startup): "power"
+        case .apps(.updates): "arrow.down.circle"
+        case .settings: "gearshape"
+        }
+    }
+}
+
+enum MonitorMetric: String, CaseIterable, Identifiable {
+    case cpu = "CPU", memory = "内存", network = "网络"
     var id: String { rawValue }
-    static var primaryPages: [SidebarPage] { [.cockpit, .clean, .disk, .apps] }
-    var title: String { switch self { case .cockpit: "驾驶舱"; case .clean: "空间气泡"; case .disk: "磁盘轮盘"; case .apps: "应用与端口"; case .settings: "设置" } }
-    var symbolName: String { switch self { case .cockpit: "gauge.with.dots.needle.33percent"; case .clean: "bubbles.and.sparkles"; case .disk: "circle.hexagongrid.circle"; case .apps: "square.grid.2x2"; case .settings: "gearshape.fill" } }
 }
 
 enum DiskSubMode: String, CaseIterable, Identifiable {
     case sunburst, artifacts
     var id: String { rawValue }
-    var title: String { self == .sunburst ? "旭日轮盘" : "构建产物雷达" }
+    var title: String { self == .sunburst ? "磁盘地图" : "构建产物" }
 }
 
 enum AppsSubTab: String, CaseIterable, Identifiable {
     case uninstall, orphans, devTools, ports, startup, updates
     var id: String { rawValue }
-    var title: String { switch self { case .uninstall: "应用卸载"; case .orphans: "孤立残留"; case .devTools: "开发工具"; case .ports: "端口与进程"; case .startup: "启动项"; case .updates: "更新中心" } }
+    var title: String { switch self { case .uninstall: "应用管理"; case .orphans: "孤立残留"; case .devTools: "开发工具"; case .ports: "端口管理"; case .startup: "启动项"; case .updates: "更新中心" } }
 }
 
 struct EngineErrorBody: Decodable { let code, message: String; let retryable: Bool? }
@@ -41,6 +81,61 @@ struct NetworkMetric: Decodable { let rxBytesPerSec, txBytesPerSec: UInt64; let 
 struct ThermalMetric: Decodable { let cpuTempCelsius, batteryTempCelsius: Double?; let fanRpm: Int?; let note: String? }
 struct ProcessEntry: Decodable, Identifiable { let pid: UInt32; let name: String; let cpuPercent: Double; let memoryBytes: UInt64; let exePath: String?; var id: UInt32 { pid } }
 
+/// 仅保留回看用的数值和进程名。记录不包含主机名、路径，也不写入磁盘。
+struct MonitorSample: Identifiable {
+    static let capacity = 40
+
+    struct Process: Identifiable {
+        let id: UInt32
+        let name: String
+        let cpuPercent: Double
+        let memoryBytes: UInt64
+
+        init(_ entry: ProcessEntry) {
+            id = entry.pid
+            name = entry.name
+            cpuPercent = entry.cpuPercent
+            memoryBytes = entry.memoryBytes
+        }
+    }
+
+    // 不能用数组下标或格式化后的时分秒标识采样，滚动窗口会移位，重连也可能同秒采样。
+    let id = UUID()
+    let time: Date?
+    let cpuPercent, load1m, load5m: Double
+    let memory: MemoryMetric
+    let network: NetworkMetric
+    private let byCPU, byMemory: [Process]
+
+    init(_ snapshot: SystemStatusSnapshot) {
+        time = (try? Date(snapshot.sampledAt, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+            ?? (try? Date(snapshot.sampledAt, strategy: .iso8601))
+        cpuPercent = snapshot.cpu.usagePercent
+        load1m = snapshot.cpu.loadAvg1m
+        load5m = snapshot.cpu.loadAvg5m
+        memory = snapshot.memory
+        network = snapshot.network
+        byCPU = snapshot.topCpuProcesses.prefix(10).map(Process.init)
+        byMemory = snapshot.topMemoryProcesses.prefix(10).map(Process.init)
+    }
+
+    func reading(_ metric: MonitorMetric) -> Double {
+        switch metric {
+        case .cpu: cpuPercent
+        case .memory: memory.usagePercent
+        case .network: Double(network.rxBytesPerSec)
+        }
+    }
+
+    func processes(_ metric: MonitorMetric) -> [Process] {
+        switch metric {
+        case .cpu: byCPU
+        case .memory: byMemory
+        case .network: []  // 引擎提供整机吞吐量，不能归因于单个进程。
+        }
+    }
+}
+
 struct DiskEntry: Decodable, Identifiable { let id, name, path: String; let isDir, protected: Bool; let bytes, fileCount, permissionGaps: UInt64; let percentOfParent: Double; let protectedReason: String? }
 struct DiskScanResult: Decodable { let rootPath, accountingNote: String; let totalBytes, totalFiles, permissionGaps: UInt64; let gapSamples: [String]; let entries: [DiskEntry]; let cancelled: Bool }
 
@@ -60,6 +155,7 @@ struct UserSettingsPayload: Decodable { let customProtectedPaths: [String] }
 
 struct PlanItemMetadata: Decodable {
     let targetVersion, currentVersion, token, provider: String?
+    var ruleId: String? = nil
 }
 struct PlanItem: Decodable, Identifiable {
     let id, title, category: String; let group, path, reason: String?; let bytes: UInt64
