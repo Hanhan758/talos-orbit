@@ -1,6 +1,7 @@
 use crate::{Result, SecurityError};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use talos_protocol::FileSnapshot;
@@ -56,9 +57,9 @@ pub fn ensure_private_dir(path: &Path) -> Result<PathBuf> {
 }
 
 pub fn secure_read(path: &Path) -> Result<Vec<u8>> {
-    let mut f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    let mut f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
     let m = f.metadata()?;
-    if !m.is_file() || m.uid() != current_uid() || (m.permissions().mode() & 0o077) != 0 {
+    if !m.is_file() || m.nlink() != 1 || m.uid() != current_uid() || (m.permissions().mode() & 0o077) != 0 {
         return Err(SecurityError::PermissionViolation("私人文件所有者或权限不正确。".into()));
     }
     let mut buf = Vec::new();
@@ -81,8 +82,36 @@ pub fn secure_write(path: &Path, data: &[u8]) -> Result<()> {
     res
 }
 
+/// 使用私有、单链接文件跨进程协调读写，关闭描述符自动释放锁。
+pub fn state_lock(path: &Path, shared: bool) -> Result<File> {
+    let parent=path.parent().ok_or_else(|| SecurityError::InvalidPath("锁目录无效。".into()))?;
+    ensure_private_dir(parent)?;
+    let f=OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path)?;
+    let m=f.metadata()?;
+    if !m.is_file() || m.uid()!=current_uid() || m.nlink()!=1 || m.mode() & 0o077 != 0 {
+        return Err(SecurityError::PermissionViolation("本地状态锁权限异常。".into()));
+    }
+    let op=if shared {libc::LOCK_SH}else{libc::LOCK_EX};
+    if unsafe { libc::flock(f.as_raw_fd(), op | libc::LOCK_NB) }!=0 {
+        return Err(SecurityError::MutationBlocked("本地状态正在更新，请稍后再试。".into()));
+    }
+    Ok(f)
+}
 pub fn load_or_create_key(key_path: &Path) -> Result<Vec<u8>> {
-    if key_path.exists() {
+    let _lock=if key_path.try_exists()?{None}else{
+        let mut held=None;
+        for _ in 0..50 {
+            match state_lock(&key_path.with_extension("key-lock"),false){
+                Ok(f)=>{held=Some(f);break;},
+                Err(SecurityError::MutationBlocked(_))=>std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e)=>return Err(e)
+            }
+        }
+        if held.is_none(){return Err(SecurityError::MutationBlocked("等待签名密钥初始化超时。".into()))}
+        held
+    };
+    if key_path.try_exists()? || key_path.is_symlink() {
         let d = secure_read(key_path)?;
         return if d.len() >= 32 { Ok(d) } else { Err(SecurityError::PermissionViolation("密钥长度无效。".into())) };
     }

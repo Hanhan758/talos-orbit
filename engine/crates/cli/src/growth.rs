@@ -1,6 +1,5 @@
 //! 本机按日保留目录级容量；只采集路径、时间和计数，不保存内容。
 use super::insights::{item, private, scan_root};
-use chrono::{Local, NaiveDate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,10 +11,12 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use talos_disk::Ledger;
-use talos_security::SecurityError;
 use talos_security::fs_guard::{
-    canonical_no_symlink, ensure_private_dir, secure_read, secure_write,
+    canonical_no_symlink, ensure_private_dir, load_or_create_key, secure_read, secure_write,
+    state_lock,
 };
+use talos_security::{SecurityError, hmac_sha256_hex};
+use time::{Date, OffsetDateTime, UtcOffset};
 const WATCH: &[(&str, &str)] = &[
     ("Codex 会话", ".codex/sessions"),
     ("Codex 归档", ".codex/archived_sessions"),
@@ -37,9 +38,9 @@ const WATCH: &[(&str, &str)] = &[
     ("uv 缓存", ".cache/uv"),
     ("应用缓存", "Library/Caches"),
 ];
-#[derive(Serialize, Deserialize, Clone, Default)]
+#[derive(Serialize, Deserialize, Clone)]
 struct Point {
-    day: NaiveDate,
+    day: Date,
     at: i64,
     values: BTreeMap<String, u64>,
     #[serde(default)]
@@ -47,6 +48,8 @@ struct Point {
 }
 #[derive(Serialize, Deserialize, Default)]
 struct History {
+    #[serde(default)]
+    encoded: bool,
     daily: Vec<Point>,
     first: Option<Point>,
 }
@@ -61,11 +64,18 @@ fn write_point(h: &mut History, p: Point) {
         h.daily.drain(..h.daily.len() - 91);
     }
 }
-fn render(h: &History, home: &Path, days: i64, custom: bool) -> Value {
+fn render(
+    h: &History,
+    home: &Path,
+    days: i64,
+    custom: bool,
+    labels: &BTreeMap<String, String>,
+    paused: bool,
+) -> Value {
     let Some(cur) = h.daily.last() else {
         return json!({"items":[],"notes":["等待首次采样。"]});
     };
-    let date = cur.day - chrono::Duration::days(days);
+    let date = cur.day.saturating_sub(time::Duration::days(days));
     let base = h
         .daily
         .iter()
@@ -91,9 +101,18 @@ fn render(h: &History, home: &Path, days: i64, custom: bool) -> Value {
         if *v == 0 && old.unwrap_or(0) == 0 {
             continue;
         }
-        let path = home.join(k);
+        // 旧目录不再存在时不复原文件名，也不把历史内容当作路径。
+        let label = if custom { labels.get(k) } else { None };
+        if !custom && !WATCH.iter().any(|(_, n)| *n == k) {
+            continue;
+        }
+        let path = if custom && label.is_none() {
+            std::path::PathBuf::new()
+        } else {
+            home.join(label.unwrap_or(k))
+        };
         let title = if custom {
-            k.clone()
+            label.cloned().unwrap_or_else(|| "已移出的项目".into())
         } else {
             WATCH
                 .iter()
@@ -133,10 +152,10 @@ fn render(h: &History, home: &Path, days: i64, custom: bool) -> Value {
         for (k, v) in &b.values {
             if !cur.values.contains_key(k) && *v > 0 {
                 let mut row = item(
-                    k,
-                    "该路径已不在本次结果中，可能已移走或更名",
+                    "已移出的项目",
+                    "该路径已不在本次结果中，历史未保存原始文件名。",
                     0,
-                    &home.join(k),
+                    Path::new(""),
                     "info",
                     "所选目录",
                 );
@@ -161,6 +180,9 @@ fn render(h: &History, home: &Path, days: i64, custom: bool) -> Value {
         None => "首份基准已保存，下次采样即可比较变化。".to_string(),
         Some(b) => format!("比较基准 {} · 当前 {}。", stamp(b.at), stamp(cur.at)),
     }];
+    if paused {
+        notes[0] = "已暂停增长记录，仅展示本次统计或现有历史。".into();
+    }
     if cur.gaps > 0 || base.is_some_and(|b| b.gaps > 0) {
         notes.push("部分路径不可读，变化可能受权限影响。".into());
     }
@@ -168,9 +190,19 @@ fn render(h: &History, home: &Path, days: i64, custom: bool) -> Value {
     json!({"items":items,"series":series,"notes":notes})
 }
 fn stamp(t: i64) -> String {
-    chrono::DateTime::from_timestamp(t, 0)
-        .map(|v| v.with_timezone(&Local).format("%m-%d %H:%M").to_string())
+    OffsetDateTime::from_unix_timestamp(t)
+        .ok()
+        .map(local)
+        .and_then(|v| {
+            v.format(time::macros::format_description!(
+                "[month]-[day] [hour]:[minute]"
+            ))
+            .ok()
+        })
         .unwrap_or_default()
+}
+fn local(utc: OffsetDateTime) -> OffsetDateTime {
+    utc.to_offset(UtcOffset::local_offset_at(utc).unwrap_or(UtcOffset::UTC))
 }
 
 /// 共用磁盘地图的计量规则。栈中仅保存尚未访问的子目录，不积累全部文件路径。
@@ -237,6 +269,137 @@ fn measure_scope(
     (bytes, gaps)
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Preferences {
+    recording: bool,
+    keep_days: i64,
+}
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            recording: true,
+            keep_days: 91,
+        }
+    }
+}
+fn checked(pref: Preferences) -> Result<Preferences, String> {
+    if !matches!(pref.keep_days, 7 | 30 | 91) {
+        return Err("保留期限必须是 7、30 或 91 天。".into());
+    }
+    Ok(pref)
+}
+pub fn preferences(state: &Path) -> Result<Preferences, String> {
+    match secure_read(&state.join("growth-preferences.json")) {
+        Ok(data) => {
+            checked(serde_json::from_slice(&data).map_err(|_| "采样设置不可读，暂停记录。")?)
+        }
+        Err(SecurityError::Io(e))
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !state.join("growth-preferences.json").is_symlink() =>
+        {
+            Ok(Preferences::default())
+        }
+        Err(_) => Err("采样设置读取失败，暂停记录。".into()),
+    }
+}
+fn identifier(key: &[u8], scope: &str, name: &str) -> String {
+    hmac_sha256_hex(key, format!("growth-v1/{scope}/{name}").as_bytes())
+}
+fn persist(p: &Path, h: &History) -> Result<(), String> {
+    secure_write(p, &serde_json::to_vec(h).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+}
+fn history_files(dir: &Path) -> Result<Vec<std::path::PathBuf>, String> {
+    let mut entries = Vec::new();
+    for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let f = item.map_err(|e| e.to_string())?.path();
+        let Some(stem) = f.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if f.extension().is_some_and(|x| x == "json")
+            && (stem == "apps" || (stem.len() == 64 && stem.bytes().all(|b| b.is_ascii_hexdigit())))
+        {
+            let m = f.symlink_metadata().map_err(|e| e.to_string())?;
+            if !m.is_file()
+                || m.nlink() != 1
+                || m.uid() != talos_security::fs_guard::current_uid()
+                || m.mode() & 0o077 != 0
+                || m.len() > 64 * 1024 * 1024
+            {
+                return Err("历史文件异常，未继续。".into());
+            }
+            entries.push(f)
+        }
+    }
+    Ok(entries)
+}
+fn maintain(dir: &Path, key: &[u8], today: Date, keep: i64) -> Result<(), String> {
+    let cutoff = today.saturating_sub(time::Duration::days(keep - 1));
+    for path in history_files(dir)? {
+        let id = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or("历史范围不明。")?;
+        let mut h: History =
+            serde_json::from_slice(&secure_read(&path).map_err(|e| e.to_string())?)
+                .map_err(|_| "历史格式异常，已保留原件。")?;
+        let old = h.daily.len();
+        h.daily.retain(|p| p.day >= cutoff);
+        let expired = h.first.as_ref().is_some_and(|p| p.day < cutoff);
+        if expired {
+            h.first = None;
+        }
+        let migrate = id != "apps" && !h.encoded;
+        if migrate {
+            for point in h.daily.iter_mut().chain(h.first.iter_mut()) {
+                point.values = std::mem::take(&mut point.values)
+                    .into_iter()
+                    .map(|(k, b)| (identifier(key, id, &k), b))
+                    .collect();
+            }
+            h.encoded = true;
+        }
+        if migrate || expired || old != h.daily.len() {
+            persist(&path, &h)?
+        }
+    }
+    Ok(())
+}
+pub fn control(state: &Path, p: &Value, clear: bool) -> Result<Preferences, String> {
+    let _lock = state_lock(&state.join("growth.lock"), false).map_err(|e| e.to_string())?;
+    let dir = ensure_private_dir(&state.join("growth")).map_err(|e| e.to_string())?;
+    if clear {
+        if p["confirmClear"] != true {
+            return Err("未确认清除容量历史。".into());
+        }
+        let current = preferences(state)?;
+        // 只清除 Orbit 自有采样，拒绝链接，不接收外部传入的文件路径。
+        for f in history_files(&dir)? {
+            let _: History = serde_json::from_slice(&secure_read(&f).map_err(|e| e.to_string())?)
+                .map_err(|_| "历史文件无法确认，保留原件。")?;
+            persist(&f, &History::default())?;
+        }
+        return Ok(current);
+    }
+    let new = checked(
+        serde_json::from_value::<Preferences>(p["preferences"].clone())
+            .map_err(|_| "增长设置不完整。")?,
+    )?;
+    secure_write(
+        &state.join("growth-preferences.json"),
+        &serde_json::to_vec(&new).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let key = load_or_create_key(&state.join("growth-names.key")).map_err(|e| e.to_string())?;
+    maintain(
+        &dir,
+        &key,
+        local(OffsetDateTime::now_utc()).date(),
+        new.keep_days,
+    )?;
+    Ok(new)
+}
+
 pub fn sample(home: &Path, state: &Path, p: &Value, cancel: &AtomicBool) -> Result<Value, String> {
     let custom = p
         .get("path")
@@ -252,6 +415,8 @@ pub fn sample(home: &Path, state: &Path, p: &Value, cancel: &AtomicBool) -> Resu
         .and_then(Value::as_i64)
         .unwrap_or(7)
         .clamp(1, 90);
+    let _lock = state_lock(&state.join("growth.lock"), false).map_err(|e| e.to_string())?;
+    let policy = preferences(state)?;
     let id = if custom {
         hex::encode(Sha256::digest(scope.as_os_str().as_encoded_bytes()))
     } else {
@@ -259,22 +424,38 @@ pub fn sample(home: &Path, state: &Path, p: &Value, cancel: &AtomicBool) -> Resu
     };
     let dir = ensure_private_dir(&state.join("growth")).map_err(|e| e.to_string())?;
     let file = dir.join(format!("{id}.json"));
+    let now = local(OffsetDateTime::now_utc());
+    let key = load_or_create_key(&state.join("growth-names.key")).map_err(|e| e.to_string())?;
+    maintain(&dir, &key, now.date(), policy.keep_days)?;
     let mut h: History = if file.try_exists().map_err(|e| e.to_string())? {
         serde_json::from_slice(&secure_read(&file).map_err(|e| e.to_string())?)
             .map_err(|_| "容量历史不可读，已保留原记录。")?
     } else {
         History::default()
     };
-    let now = Local::now();
-    if let Some(last) = h.daily.last()
-        && (p["historyOnly"] == true || (p["automatic"] == true && last.day == now.date_naive()))
+    if custom {
+        h.encoded = true;
+    }
+    if !custom
+        && (p["historyOnly"] == true
+            || (p["automatic"] == true
+                && (!policy.recording
+                    || h.daily.last().is_some_and(|last| last.day == now.date()))))
     {
-        return Ok(render(&h, &scope, days, custom));
+        return Ok(render(
+            &h,
+            &scope,
+            days,
+            false,
+            &BTreeMap::new(),
+            !policy.recording,
+        ));
     }
     let mut cur = Point {
-        day: now.date_naive(),
-        at: now.timestamp(),
-        ..Point::default()
+        day: now.date(),
+        at: now.unix_timestamp(),
+        values: BTreeMap::new(),
+        gaps: 0,
     };
     let mut ledger = Ledger::default();
     let dev = scope.metadata().map_err(|e| e.to_string())?.dev();
@@ -293,6 +474,17 @@ pub fn sample(home: &Path, state: &Path, p: &Value, cancel: &AtomicBool) -> Resu
     } else {
         WATCH.iter().map(|x| x.1.to_string()).collect()
     };
+    let labels: BTreeMap<_, _> = if custom {
+        keys.iter()
+            .filter(|k| !private(Path::new(k)))
+            .map(|k| (identifier(&key, &id, k), k.clone()))
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    if p["historyOnly"] == true {
+        return Ok(render(&h, &scope, days, custom, &labels, !policy.recording));
+    }
     // 和磁盘地图一致，以路径顺序确定共享块的归属，避免每次枚举顺序不同造成虚假波动。
     keys.sort();
     for k in keys {
@@ -319,19 +511,58 @@ pub fn sample(home: &Path, state: &Path, p: &Value, cancel: &AtomicBool) -> Resu
         }
         let (bytes, gaps) = measure_scope(&target, dev, &history_dir, &mut ledger, cancel);
         cur.gaps += gaps;
-        cur.values.insert(k, bytes);
+        let name = if custom { identifier(&key, &id, &k) } else { k };
+        cur.values.insert(name, bytes);
     }
     if cancel.load(Ordering::Relaxed) {
         return Err("已取消采样。".into());
     }
     write_point(&mut h, cur);
-    secure_write(&file, &serde_json::to_vec(&h).map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
-    Ok(render(&h, &scope, days, custom))
+    if policy.recording {
+        persist(&file, &h)?;
+    }
+    Ok(render(&h, &scope, days, custom, &labels, !policy.recording))
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_names_pause_and_clear_are_scoped() {
+        let t = tempfile::tempdir().unwrap();
+        let data = t.path().join("work");
+        let state = t.path().join("state");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("sample-name"), vec![5; 4096]).unwrap();
+        let p = json!({"path":data});
+        let c = AtomicBool::new(false);
+        let r = sample(t.path(), &state, &p, &c).unwrap();
+        assert_eq!(r["items"][0]["title"], "sample-name");
+        let f = history_files(&state.join("growth")).unwrap().pop().unwrap();
+        let pre = fs::read_to_string(&f).unwrap();
+        assert!(!pre.contains("sample-name"));
+        control(
+            &state,
+            &json!({"preferences":{"recording":false,"keepDays":7}}),
+            false,
+        )
+        .unwrap();
+        fs::write(data.join("second"), vec![3; 4096]).unwrap();
+        sample(t.path(), &state, &p, &c).unwrap();
+        assert_eq!(pre, fs::read_to_string(&f).unwrap());
+        assert!(control(&state, &json!({}), true).is_err());
+        control(&state, &json!({"confirmClear":true}), true).unwrap();
+        assert!(data.join("sample-name").exists() && preferences(&state).unwrap().keep_days == 7);
+        assert_eq!(
+            sample(
+                t.path(),
+                &state,
+                &json!({"path":data,"historyOnly":true}),
+                &c
+            )
+            .unwrap()["items"],
+            json!([])
+        );
+    }
     #[test]
     fn growth_baseline_deltas_and_history() {
         let t = tempfile::tempdir().unwrap();
@@ -417,4 +648,20 @@ mod tests {
         assert_single_copy(&h, &r, &json!({}));
         assert_single_copy(&h, &r, &json!({"path":r}));
     }
+    #[test]
+    fn old_iso_dates_migrate_and_expire_by_calendar_day() {
+        let t = tempfile::tempdir().unwrap();
+        let dir=ensure_private_dir(&t.path().join("growth")).unwrap();
+        let p=dir.join(format!("{}.json","1".repeat(64)));
+        let old=json!({"first":null,"daily":[{"day":"2026-11-01","at":11,"values":{"private-label":8}},{"day":"2026-12-16","at":16,"values":{"recent-label":22}}]});
+        secure_write(&p,old.to_string().as_bytes()).unwrap();
+        let day=time::macros::date!(2026-12-17);
+        maintain(&dir,&[3;32],day,7).unwrap();
+        let bytes=secure_read(&p).unwrap();
+        let migrated:History=serde_json::from_slice(&bytes).unwrap();
+        assert!(migrated.encoded && migrated.daily.len()==1);
+        assert_eq!(migrated.daily[0].values.values().copied().sum::<u64>(),22);
+        assert!(!String::from_utf8(bytes).unwrap().contains("label"));
+    }
+
 }

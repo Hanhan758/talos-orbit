@@ -86,45 +86,68 @@ fn open_regular(p: &Path) -> io::Result<File> {
     Ok(f)
 }
 
-fn hash(file: &mut File, cancel: &AtomicBool) -> io::Result<String> {
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "操作已取消。")
+}
+
+fn hash(file: &mut File, expected: u64, cancel: &AtomicBool) -> io::Result<String> {
     file.rewind()?;
     let mut bytes = vec![0u8; 256 * 1024];
     let mut sha = Sha256::new();
     let mut first = true;
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "扫描已取消。"));
+    let mut remaining = expected;
+    // 文件被并发追加时也只读取预期的长度，不能任由写入方拖住结算。
+    while remaining > 0 {
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled());
         }
-        let n = file.read(&mut bytes)?;
+        let limit = remaining.min(bytes.len() as u64) as usize;
+        let n = file.read(&mut bytes[..limit])?;
         if n == 0 {
-            break;
+            return Err(io::Error::other("文件长度变化。"));
         }
+        remaining -= n as u64;
         if first && bytes[..n].starts_with(b"SQLite format 3\0") {
             return Err(io::Error::other("数据库不参与去重。"));
         }
         first = false;
         sha.update(&bytes[..n]);
     }
+    if file.metadata()?.len() != expected {
+        return Err(io::Error::other("文件长度变化。"));
+    }
     Ok(hex::encode(sha.finalize()))
 }
 
 // 只使用当前用户可见的文件路径；不储存进程列表。不可判断时禁用修改。
-fn open_paths() -> Option<HashSet<PathBuf>> {
-    let output = std::process::Command::new("/usr/sbin/lsof")
-        .args(["-nP", "-F0pn"])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() || !output.stderr.is_empty() {
+fn open_paths(cancel: &AtomicBool, ignore_own: bool) -> Option<HashSet<PathBuf>> {
+    use talos_security::supervisor::{SupervisedOutput, run_supervised};
+    let mut command = std::process::Command::new("/usr/sbin/lsof");
+    command.args(["-nP", "-F0pn"]);
+    let SupervisedOutput::Finished(output) =
+        run_supervised(&mut command, std::time::Duration::from_secs(6), cancel).ok()?
+    else {
+        return None;
+    };
+    if !output.status.success()
+        || !output.stderr.is_empty()
+        || output.stdout.len() >= 8 * 1024 * 1024
+    {
         return None;
     }
-    let files: HashSet<_> = output
-        .stdout
-        .split(|c| *c == 0)
-        .filter_map(|f| f.strip_prefix(b"n").or_else(|| f.strip_prefix(b"\nn")))
-        .filter(|f| f.starts_with(b"/"))
-        .map(|f| PathBuf::from(std::ffi::OsStr::from_bytes(f)))
-        .collect();
+    let mut files = HashSet::new();
+    let mut own = false;
+    for field in output.stdout.split(|c| *c == 0) {
+        let field = field.strip_prefix(b"\n").unwrap_or(field);
+        if let Some(pid) = field.strip_prefix(b"p") {
+            own = std::str::from_utf8(pid).ok()?.parse::<u32>().ok()? == std::process::id();
+        } else if let Some(path) = field.strip_prefix(b"n")
+            && path.starts_with(b"/")
+            && !(ignore_own && own)
+        {
+            files.insert(PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+        }
+    }
     (!files.is_empty()).then_some(files)
 }
 
@@ -170,7 +193,7 @@ fn inspect(
     } else {
         None
     };
-    let sha = hash(&mut file, cancel).ok()?;
+    let sha = hash(&mut file, snapshot.size, cancel).ok()?;
     if !metadata_ok(&snapshot, &file.metadata().ok()?) || capture_snapshot(p).ok()? != snapshot {
         return None;
     }
@@ -245,7 +268,7 @@ pub fn scan_duplicates(
     if by_size.is_empty() || cancel.load(Ordering::Relaxed) {
         return Ok(Vec::new());
     }
-    let active = open_paths();
+    let active = open_paths(cancel, false);
     let mut result = vec![];
     for paths in by_size.into_values() {
         let mut groups = BTreeMap::<String, Vec<Candidate>>::new();
@@ -303,6 +326,19 @@ pub fn scan_duplicates(
 }
 
 pub fn execute_duplicate(item: &PlanItem, custom: &[String]) -> ExecutionItemResult {
+    execute_duplicate_cancellable(item, custom, &AtomicBool::new(false))
+}
+
+enum Outcome {
+    Applied,
+    Preserved(String),
+}
+
+pub fn execute_duplicate_cancellable(
+    item: &PlanItem,
+    custom: &[String],
+    cancel: &AtomicBool,
+) -> ExecutionItemResult {
     let mut result = ExecutionItemResult {
         id: item.id.clone(),
         title: item.title.clone(),
@@ -310,14 +346,21 @@ pub fn execute_duplicate(item: &PlanItem, custom: &[String]) -> ExecutionItemRes
         bytes: 0,
         message: String::new(),
     };
-    match execute(item, custom) {
-        Ok(bytes) => {
+    match execute(item, custom, cancel) {
+        Ok(Outcome::Preserved(message)) => {
+            result.status = ItemStatus::Partial;
+            result.message = message;
+        }
+        Ok(Outcome::Applied) => {
             result.status = ItemStatus::Success;
-            result.bytes = bytes;
+            result.bytes = item.bytes;
             result.message = "已验证共享块及文件摘要，两个路径均保留。".into();
         }
         Err(e) => {
-            if matches!(e, SecurityError::Io(_)) {
+            if matches!(&e, SecurityError::Io(err) if err.kind()==io::ErrorKind::Interrupted && cancel.load(Ordering::Acquire))
+            {
+                result.status = ItemStatus::Cancelled;
+            } else if matches!(e, SecurityError::Io(_)) {
                 result.status = ItemStatus::Failed;
             }
             result.message = e.to_string();
@@ -326,7 +369,14 @@ pub fn execute_duplicate(item: &PlanItem, custom: &[String]) -> ExecutionItemRes
     result
 }
 
-fn execute(item: &PlanItem, custom: &[String]) -> Result<u64, SecurityError> {
+fn execute(
+    item: &PlanItem,
+    custom: &[String],
+    cancel: &AtomicBool,
+) -> Result<Outcome, SecurityError> {
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled().into());
+    }
     if item.protected || item.bytes == 0 {
         return Err(denied("不可操作的重复文件。"));
     }
@@ -361,7 +411,11 @@ fn execute(item: &PlanItem, custom: &[String]) -> Result<u64, SecurityError> {
     {
         return Err(invalid("目标的独占块已改变。"));
     }
-    let handles = open_paths().ok_or_else(|| denied("无法确认文件占用状态。"))?;
+    let handles = open_paths(cancel, false);
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled().into());
+    }
+    let handles = handles.ok_or_else(|| denied("无法确认文件占用状态。"))?;
     if handles.contains(&src) || handles.contains(&dst) {
         return Err(denied("文件正在使用，请稍后再试。"));
     }
@@ -372,8 +426,8 @@ fn execute(item: &PlanItem, custom: &[String]) -> Result<u64, SecurityError> {
         target,
         field("attributes")?,
         field("sha256")?,
-    )?;
-    Ok(item.bytes)
+        cancel,
+    )
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -389,7 +443,8 @@ mod platform {
         _: &FileSnapshot,
         _: &str,
         _: &str,
-    ) -> Result<(), SecurityError> {
+        _: &AtomicBool,
+    ) -> Result<Outcome, SecurityError> {
         Err(denied("仅支持本地 APFS。"))
     }
 }
@@ -534,15 +589,70 @@ mod platform {
             ))
         }
     }
-    fn unlink_checked(dir: RawFd, leaf: &CStr, ino: u64) -> io::Result<()> {
-        if identity(dir, leaf)? != (ino, 1) {
+    fn unlink_checked(dir: RawFd, leaf: &CStr, ino: u64, watch: &ChangeWatch) -> io::Result<()> {
+        if identity(dir, leaf)? != (ino, 1) || !watch.quiet() {
             return Err(io::Error::other("暂存文件身份变化，保留现场。"));
         }
         unsafe { ok(libc::unlinkat(dir, leaf.as_ptr(), 0)) }
     }
 
+    // flock 不能拦住未参与协作的写入方。持续监视文件本身，避免两次采样之间的
+    // 短暂改写被当成“从未修改”。RENAME_SWAP 本身会触发 NOTE_DELETE，路径和链接另行校验。
+    struct ChangeWatch(std::os::fd::OwnedFd);
+    impl ChangeWatch {
+        fn new() -> io::Result<Self> {
+            use std::os::fd::FromRawFd;
+            let fd = unsafe { libc::kqueue() };
+            ok(fd)?;
+            let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+            ok(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
+            Ok(Self(owned))
+        }
+        fn add(&self, file: &File) -> io::Result<()> {
+            let event = libc::kevent {
+                ident: file.as_raw_fd() as usize,
+                filter: libc::EVFILT_VNODE,
+                flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
+                fflags: libc::NOTE_WRITE | libc::NOTE_EXTEND | libc::NOTE_REVOKE | libc::NOTE_LINK,
+                data: 0,
+                udata: null_mut(),
+            };
+            ok(unsafe {
+                libc::kevent(
+                    self.0.as_raw_fd(),
+                    &event,
+                    1,
+                    null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            })
+        }
+        fn quiet(&self) -> bool {
+            let timeout = libc::timespec {
+                tv_sec: 0,
+                tv_nsec: 0,
+            };
+            let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+            let rc = unsafe {
+                libc::kevent(
+                    self.0.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    event.as_mut_ptr(),
+                    1,
+                    &timeout,
+                )
+            };
+            rc == 0
+        }
+    }
+
     #[cfg(test)]
-    thread_local! {pub(super) static FORCE_ROLLBACK:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};}
+    thread_local! {
+        pub(super) static FORCE_ROLLBACK:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
+        pub(super) static INJECT:std::cell::Cell<&'static str>=const {std::cell::Cell::new("")};
+    }
 
     pub(super) fn replace(
         src: &Path,
@@ -551,16 +661,18 @@ mod platform {
         target: &FileSnapshot,
         attributes: &str,
         sha: &str,
-    ) -> Result<(), SecurityError> {
+        cancel: &AtomicBool,
+    ) -> Result<Outcome, SecurityError> {
         let mut left = open_regular(src)?;
         let mut right = open_regular(dst)?;
+        let watch = ChangeWatch::new()?;
         let expected_dates = dates(&right)?;
-        let cancel = AtomicBool::new(false);
         for (file, snap) in [(&mut left, source), (&mut right, target)] {
             ok(unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) })?;
+            watch.add(file)?;
             if !metadata_ok(snap, &file.metadata()?)
                 || fingerprint(file)? != attributes
-                || hash(file, &cancel)? != sha
+                || hash(file, snap.size, cancel)? != sha
             {
                 return Err(invalid("文件内容、权限或属性已改变。"));
             }
@@ -580,99 +692,165 @@ mod platform {
         let temp_name = format!(".orbit-share-{:032x}", rand::random::<u128>());
         let tmp = CString::new(temp_name.as_bytes()).unwrap();
         let tmp_path = parent.join(&temp_name);
-        if identity(fd, &dest)? != (target.ino, 1) {
-            return Err(invalid("源路径已改变。"));
+        let preserve = |reason: &str| {
+            Ok(Outcome::Preserved(format!(
+                "{reason} 已停止本项，不再移除任何版本。请在访达核对目标 {} 和暂存路径 {}（隐藏文件），来源 {}。",
+                dst.display(),
+                tmp_path.display(),
+                src.display()
+            )))
+        };
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled().into());
         }
-        // 目录和源文件都由描述符固定。临时名称由内核以独占方式创建。
+        if identity(fd, &dest)? != (target.ino, 1) || !watch.quiet() {
+            return Err(invalid("文件已改变。"));
+        }
         ok(unsafe { libc::fclonefileat(left.as_raw_fd(), fd, tmp.as_ptr(), 0) })?;
-        let (new_ino, links) = identity(fd, &tmp)?;
-        if links != 1 || new_ino == target.ino || new_ino == source.ino {
-            return Err(invalid("暂存文件身份异常。"));
-        }
-        let validate = || -> Result<File, SecurityError> {
-            let mut clone = open_regular(&tmp_path)?;
+        // 从创建暂存文件起，未验证的结果一律标为部分完成，留下可定位的路径。
+        let prepare = || -> Result<_, SecurityError> {
+            let (ino, links) = identity(fd, &tmp)?;
+            if links != 1 || ino == source.ino || ino == target.ino {
+                return Err(invalid("暂存文件身份异常。"));
+            }
+            let clone = open_regular(&tmp_path)?;
             ok(unsafe { libc::flock(clone.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) })?;
-            if clone.metadata()?.ino() != new_ino
-                || hash(&mut clone, &cancel)? != sha
-                || fingerprint(&clone)? != attributes
-            {
-                return Err(invalid("克隆的摘要或权限不匹配。"));
+            watch.add(&clone)?;
+            if clone.metadata()?.ino() != ino || fingerprint(&clone)? != attributes {
+                return Err(invalid("克隆属性变化。"));
             }
             restore_dates(&clone, expected_dates)?;
             clone.sync_all()?;
-            if dates(&clone)?[..4] != expected_dates[..4]
-                || capture_snapshot(src)? != *source
-                || capture_snapshot(dst)? != *target
-                || fingerprint(&right)? != attributes
-                || fingerprint(&left)? != attributes
-                || identity(fd, &tmp)? != (new_ino, 1)
-                || identity(fd, &dest)? != (target.ino, 1)
+            Ok((clone, ino))
+        };
+        let Ok((mut clone, new_ino)) = prepare() else {
+            return preserve("未能确认暂存文件的身份或属性。");
+        };
+        let mut clone_snapshot = target.clone();
+        clone_snapshot.ino = new_ino;
+        // 每次交换及移除前均核对路径映射、句柄、链接数、时间、权限和变更事件。
+        let stable =
+            |swapped: bool, left: &File, right: &File, clone: &File| -> Result<(), SecurityError> {
+                let (current, staged) = if swapped {
+                    (new_ino, target.ino)
+                } else {
+                    (target.ino, new_ino)
+                };
+                let same = |path: &Path, ino: u64| {
+                    fs::symlink_metadata(path)
+                        .is_ok_and(|m| m.is_file() && m.dev() == target.dev && m.ino() == ino)
+                };
+                if identity(fd, &dest)? != (current, 1)
+                    || identity(fd, &tmp)? != (staged, 1)
+                    || !same(dst, current)
+                    || !same(&tmp_path, staged)
+                    || capture_snapshot(src)? != *source
+                    || !metadata_ok(source, &left.metadata()?)
+                    || !metadata_ok(target, &right.metadata()?)
+                    || !metadata_ok(&clone_snapshot, &clone.metadata()?)
+                    || fingerprint(left)? != attributes
+                    || fingerprint(right)? != attributes
+                    || fingerprint(clone)? != attributes
+                    || dates(right)?[..4] != expected_dates[..4]
+                    || dates(clone)?[..4] != expected_dates[..4]
+                    || !watch.quiet()
+                {
+                    return Err(invalid("检测到文件写入、属性变化或路径冲突。"));
+                }
+                Ok(())
+            };
+        let hash_result = hash(&mut clone, target.size, cancel);
+        if stable(false, &left, &right, &clone).is_err() {
+            return preserve("交换前检测到文件变化。");
+        }
+        if hash_result
+            .as_ref()
+            .is_err_and(|e| e.kind() != io::ErrorKind::Interrupted)
+            || hash_result.as_ref().is_ok_and(|actual| actual != sha)
+        {
+            return preserve("暂存文件摘要无法确认。");
+        }
+        #[cfg(test)]
+        if INJECT.get() == "cancel-before" {
+            cancel.store(true, Ordering::Release);
+        }
+        let exchange = if cancel.load(Ordering::Acquire) || hash_result.is_err() {
+            Err(cancelled())
+        } else {
+            swap(fd, &dest, &tmp)
+        };
+        if let Err(err) = exchange {
+            if stable(false, &left, &right, &clone).is_err()
+                || unlink_checked(fd, &tmp, new_ino, &watch).is_err()
             {
-                return Err(invalid("交换前检测到路径或属性变化。"));
+                return preserve("未交换，暂存文件状态不明。");
             }
-            Ok(clone)
-        };
-        let mut clone = match validate() {
-            Ok(c) => c,
-            Err(err) => {
-                unlink_checked(fd, &tmp, new_ino)?;
-                return Err(err);
-            }
-        };
-        if let Err(err) = swap(fd, &dest, &tmp) {
-            unlink_checked(fd, &tmp, new_ino)?;
             return Err(err.into());
         }
-        let mut check = || -> Result<(), SecurityError> {
-            #[cfg(test)]
-            if FORCE_ROLLBACK.get() {
-                return Err(invalid("模拟交换后校验失败。"));
-            }
-            let a = space::allocation(src, &left.metadata()?);
-            let b = space::allocation(dst, &clone.metadata()?);
-            if b.exclusive != Some(0)
-                || a.clone_id.is_none()
-                || a.clone_id != b.clone_id
-                || identity(fd, &dest)? != (new_ino, 1)
-                || identity(fd, &tmp)? != (target.ino, 1)
-                || fs::symlink_metadata(dst)?.ino() != new_ino
-                || capture_snapshot(src)? != *source
-                || !metadata_ok(target, &right.metadata()?)
-                || hash(&mut clone, &cancel)? != sha
-                || hash(&mut right, &cancel)? != sha
-                || fingerprint(&clone)? != attributes
-                || dates(&clone)?[..4] != expected_dates[..4]
-            {
-                return Err(invalid("交换后校验未通过。"));
-            }
-            dir.sync_all()?;
-            if !metadata_ok(target, &right.metadata()?)
-                || identity(fd, &dest)? != (new_ino, 1)
-                || fingerprint(&right)? != attributes
-                || fingerprint(&left)? != attributes
-                || capture_snapshot(src)? != *source
-                || dates(&clone)?[..4] != expected_dates[..4]
-            {
-                return Err(invalid("完成验证时文件发生变化。"));
-            }
-            unlink_checked(fd, &tmp, target.ino)?;
-            Ok(())
-        };
-        if let Err(err) = check() {
-            if identity(fd, &dest).ok() == Some((new_ino, 1))
-                && identity(fd, &tmp).ok() == Some((target.ino, 1))
-                && swap(fd, &dest, &tmp).is_ok()
-            {
-                unlink_checked(fd, &tmp, new_ino)?;
-                return Err(io::Error::other(format!("已回滚：{err}")).into());
-            }
-            return Err(io::Error::other(format!(
-                "文件在交换时发生变化，请检查保留的原件：{}",
-                tmp_path.display()
-            ))
-            .into());
+
+        // 交换已完成。此时的取消只影响后续项目，当前项目一定要完成验证或安全保留。
+        let settle = AtomicBool::new(false);
+        #[cfg(test)]
+        match INJECT.get() {
+            "edited-new" => fs::write(dst, b"new edit").unwrap(),
+            "edited-original" => fs::write(&tmp_path, b"original edit").unwrap(),
+            "cancel-after" => cancel.store(true, Ordering::Release),
+            _ => (),
         }
-        Ok(())
+        let verify =
+            |swapped: bool, right: &mut File, clone: &mut File| -> Result<(), SecurityError> {
+                if hash(clone, target.size, &settle)? != sha
+                    || hash(right, target.size, &settle)? != sha
+                {
+                    return Err(invalid("文件内容已变化。"));
+                }
+                // 先做耗时摘要，再检查外部打开句柄与文件身份，缩短检查和处理之间的窗口。
+                let handles =
+                    open_paths(&settle, true).ok_or_else(|| denied("无法确认外部文件占用。"))?;
+                if [src, dst, tmp_path.as_path()]
+                    .iter()
+                    .any(|p| handles.contains(*p))
+                {
+                    return Err(denied("事务期间文件被其他进程打开。"));
+                }
+                stable(swapped, &left, right, clone)
+            };
+        let shared = || -> io::Result<bool> {
+            let a = space::allocation(src, &left.metadata()?);
+            let b = space::allocation(dst, &fs::symlink_metadata(dst)?);
+            Ok(b.exclusive == Some(0) && a.clone_id.is_some() && a.clone_id == b.clone_id)
+        };
+        let verified = shared().unwrap_or(false) && dir.sync_all().is_ok();
+        #[cfg(test)]
+        let verified = verified && !FORCE_ROLLBACK.get() && INJECT.get() != "edited-rollback";
+        if let Err(e) = verify(true, &mut right, &mut clone) {
+            return preserve(&format!("交换后未能确认完整性：{e}"));
+        }
+        if !verified {
+            // 只回滚两份均未变化的技术失败。换回后再次核验，绝不按 inode 单独判断能否清除。
+            if swap(fd, &dest, &tmp).is_err() {
+                return preserve("无法安全回滚。");
+            }
+            #[cfg(test)]
+            if INJECT.get() == "edited-rollback" {
+                fs::write(&tmp_path, b"edit during rollback").unwrap();
+            }
+            if dir.sync_all().is_err()
+                || verify(false, &mut right, &mut clone).is_err()
+                || unlink_checked(fd, &tmp, new_ino, &watch).is_err()
+            {
+                return preserve("已换回原件，检测到回滚期间的写入或路径变化。");
+            }
+            return Err(io::Error::other("共享状态或持久性校验未通过，已回滚。").into());
+        }
+        #[cfg(test)]
+        if INJECT.get() == "edited-late" {
+            fs::write(&tmp_path, b"last edit").unwrap();
+        }
+        if unlink_checked(fd, &tmp, target.ino, &watch).is_err() {
+            return preserve("原件暂存路径发生变化。");
+        }
+        Ok(Outcome::Applied)
     }
 }
 
@@ -810,6 +988,81 @@ mod tests {
             pair[0].protected && pair[0].bytes == 0,
             "{:?}",
             pair[0].reason
+        );
+    }
+    #[test]
+    fn exchanged_write_conflicts_keep_both_versions() {
+        for (event, change, at_dest) in [
+            ("edited-new", "new edit", true),
+            ("edited-original", "original edit", false),
+            ("edited-rollback", "edit during rollback", false),
+            ("edited-late", "last edit", false),
+        ] {
+            let (td, a, b) = sample();
+            let pairs = scan(&td);
+            assert_eq!(pairs.len(), 1);
+            platform::INJECT.set(event);
+            let r = execute_duplicate(&pairs[0], &[]);
+            platform::INJECT.set("");
+            assert_eq!(r.status, ItemStatus::Partial, "{event}: {r:?}");
+            assert_eq!(r.bytes, 0);
+            let path = fs::read_dir(td.path())
+                .unwrap()
+                .flatten()
+                .map(|e| e.path())
+                .find(|p| {
+                    p.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .starts_with(".orbit-share-")
+                })
+                .unwrap();
+            assert!(
+                r.message
+                    .contains(path.file_name().unwrap().to_str().unwrap())
+            );
+            assert!(r.message.contains(&b.to_string_lossy()[..]));
+            assert_eq!(fs::read(&a).unwrap(), vec![79; 65536]);
+            let (changed, unchanged) = if at_dest { (&b, &path) } else { (&path, &b) };
+            assert_eq!(fs::read(changed).unwrap(), change.as_bytes());
+            assert_eq!(fs::read(unchanged).unwrap(), vec![79; 65536]);
+        }
+    }
+
+    #[test]
+    fn cancellation_before_exchange_stops_and_after_exchange_settles() {
+        for event in ["cancel-before", "cancel-after"] {
+            let (td, a, b) = sample();
+            let original = b.metadata().unwrap().ino();
+            let pairs = scan(&td);
+            let cancel = AtomicBool::new(false);
+            platform::INJECT.set(event);
+            let r = execute_duplicate_cancellable(&pairs[0], &[], &cancel);
+            platform::INJECT.set("");
+            assert!(cancel.load(Ordering::Relaxed), "{event}: {r:?}");
+            if event == "cancel-before" {
+                assert_eq!(r.status, ItemStatus::Cancelled, "{r:?}");
+                assert_eq!(b.metadata().unwrap().ino(), original);
+            } else {
+                assert_eq!(r.status, ItemStatus::Success, "{r:?}");
+                assert_ne!(b.metadata().unwrap().ino(), original);
+            }
+            assert_eq!(fs::read(&a).unwrap(), fs::read(&b).unwrap());
+            assert_eq!(fs::read_dir(td.path()).unwrap().count(), 2);
+        }
+    }
+
+    #[test]
+    fn digest_respects_length_and_cancel() {
+        let (_td, a, _) = sample();
+        let mut file = open_regular(&a).unwrap();
+        assert!(hash(&mut file, 12, &AtomicBool::new(false)).is_err());
+        assert_eq!(file.stream_position().unwrap(), 12);
+        assert_eq!(
+            hash(&mut file, 65536, &AtomicBool::new(true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
         );
     }
 }

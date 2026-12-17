@@ -1,7 +1,14 @@
 import SwiftUI
 
 /// 整卷由引擎直接测量。应用与缓存来自两次独立盘点，估算不一致时只展示已用和可用。
-struct StorageSegment: Identifiable, Equatable {
+protocol RingPart: Identifiable {
+    var bytes: UInt64 { get }
+    var color: Color { get }
+}
+
+struct StorageSegment: RingPart, Equatable {
+    var color: Color { id.color }
+
     enum Kind: String {
         case available = "可用空间", apps = "应用程序", cache = "缓存与日志", other = "其他已用", used = "已用空间"
 
@@ -47,10 +54,12 @@ struct StorageSegment: Identifiable, Equatable {
     }
 }
 
+typealias RingGeometry = ProjectedRing<StorageSegment>
+
 /// 圆环的正交投影。顶面、内外壁和切面共用同一套半径与角度。
-struct RingGeometry {
+struct ProjectedRing<Part: RingPart> {
     struct Slice {
-        let item: StorageSegment
+        let item: Part
         let start, end: Double
     }
 
@@ -59,9 +68,9 @@ struct RingGeometry {
     let center: CGPoint
     let tilt = sin(0.865)
     var inner: CGFloat { radius * 0.572 }
-    private static let origin = 0.167 * 2 * Double.pi
+    private static var origin: Double { 0.167 * 2 * .pi }
 
-    init(size: CGSize, segments: [StorageSegment]) {
+    init(size: CGSize, segments: [Part]) {
         let radius = max(0, min(size.width * 0.445, size.height * 0.51))
         self.radius = radius
         let thickness = radius * 0.272 * cos(0.865)
@@ -82,7 +91,7 @@ struct RingGeometry {
                 y: center.y - tilt * radius * sin(angle) + (lower ? depth : 0))
     }
 
-    func hit(_ pt: CGPoint) -> StorageSegment.Kind? {
+    func hit(_ pt: CGPoint) -> Part.ID? {
         let x = pt.x - center.x
         let y = center.y - pt.y
         let r = hypot(x, y / tilt)
@@ -101,7 +110,7 @@ struct RingGeometry {
         return nil
     }
 
-    private func kind(at radians: Double) -> StorageSegment.Kind? {
+    private func kind(at radians: Double) -> Part.ID? {
         let angle = radians < Self.origin ? radians + 2 * .pi : radians
         return slices.first { angle >= $0.start && angle < $0.end }?.item.id
     }
@@ -114,28 +123,28 @@ struct RingGeometry {
                     clockwise: b < a, transform: projection)
     }
 
-    func draw(_ ctx: inout GraphicsContext, highlight: StorageSegment.Kind?) {
+    func draw(_ ctx: inout GraphicsContext, highlight: Part.ID?) {
         guard radius > 0 else { return }
         // 先绘制所有切面，再覆盖可见侧壁，最后叠加所有顶面。
         // 逐扇区绘制会让后一个扇区的切面错误遮挡前一个顶面。
         let faces = slices.map { slice in
             let gap = slices.count == 1 ? 0 : min(0.014, (slice.end - slice.start) * 0.06)
-            return (slice.item.id, slice.start + gap, slice.end - gap)
+            return (slice.item, slice.start + gap, slice.end - gap)
         }
         if slices.count > 1 {
-            for (kind, a, b) in faces {
+            for (part, a, b) in faces {
                 for angle in [a, b] where (angle == a ? cos(angle) > 0 : cos(angle) < 0) {
                     var cut = Path()
                     cut.addLines([point(inner, angle), point(radius, angle),
                                   point(radius, angle, lower: true), point(inner, angle, lower: true)])
                     cut.closeSubpath()
-                    ctx.fill(cut, with: .color(kind.color))
+                    ctx.fill(cut, with: .color(part.color))
                     ctx.fill(cut, with: .color(.black.opacity(0.18)))
                 }
             }
         }
-        for (kind, a, b) in faces {
-            let base = kind.color
+        for (part, a, b) in faces {
+            let base = part.color
             for half in 0...2 {
                 let start = max(a, Double(half) * .pi)
                 let end = min(b, Double(half + 1) * .pi)
@@ -154,9 +163,9 @@ struct RingGeometry {
                 ctx.stroke(wall, with: .color(.white.opacity(0.23)), lineWidth: 0.6)
             }
         }
-        for (kind, a, b) in faces {
-            let base = kind.color
-            let active = highlight == kind
+        for (part, a, b) in faces {
+            let base = part.color
+            let active = highlight == part.id
             var top = Path()
             arc(&top, radius, from: a, to: b)
             arc(&top, inner, from: b, to: a)

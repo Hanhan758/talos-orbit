@@ -36,7 +36,10 @@ enum CleanupImpact: String {
             case "Swift .build", "Rust target", "Next.js .next": self = .compile
             case "Node node_modules", "Python .venv", "Python venv": self = .dependencies
             case "Gradle 缓存": self = .fetch
-            default: self = .review
+            default:
+                if item.category.hasPrefix("Xcode ") { self = .compile }
+                else if ["Python 字节码", "pytest 缓存", "mypy 类型检查缓存", "Ruff 缓存"].contains(item.category) { self = .regenerate }
+                else { self = .review }
             }
         }
     }
@@ -150,6 +153,8 @@ struct CleanupInspector: View {
     let readOnly: Bool
     let theme: TalosTheme
 
+    var artifact: ArtifactIdentity? = nil
+
     var body: some View {
         let impact = CleanupImpact(item)
         let chosen = selection.contains(item.id) && !item.protected
@@ -157,16 +162,18 @@ struct CleanupInspector: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(spacing: 8) {
-                        CleanupItemIcon(item: item, size: 50, theme: theme)
-                        Text(displayPath(item.title)).font(.headline).multilineTextAlignment(.center)
+                        if let artifact {
+                            OrbitRowBadge(icon: artifact.symbol, color: artifact.color)
+                        } else { CleanupItemIcon(item: item, size: 50, theme: theme) }
+                        Text(artifact?.project ?? displayPath(item.title)).font(.headline).multilineTextAlignment(.center)
                         Text(formatBytes(item.bytes)).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity).padding(.vertical, 8)
                     Divider()
                     Label(impact.rawValue, systemImage: impact.needsNetwork ? "arrow.down.circle" : "info.circle")
                         .font(.headline).foregroundStyle(impact.needsNetwork ? theme.attention : theme.textPrimary)
-                    Text(impact.note).lineSpacing(3)
-                    if let reason = item.reason, !reason.isEmpty {
+                    if !item.protected || artifact == nil { Text(impact.note).lineSpacing(3) }
+                    if let reason = item.reason, !reason.isEmpty, artifact == nil || item.protected {
                         Text(displayPath(reason)).font(.callout).foregroundStyle(.secondary)
                     }
                     if let path = item.path, !path.isEmpty {
@@ -179,18 +186,22 @@ struct CleanupInspector: View {
                             }.buttonStyle(.link)
                         }.font(.callout)
                     }
+                    if artifact == nil {
                     Divider()
                     Label(item.protected ? "受保护" : item.selectedByDefault ? "此项默认勾选" : "此项默认不选",
                           systemImage: item.protected ? "lock.fill" : item.selectedByDefault ? "checkmark.circle" : "minus.circle")
                         .font(.callout).foregroundStyle(.secondary)
+                    }
                 }.padding(.horizontal, 16).padding(.top, 16)
             }.id(item.id)
+            if artifact == nil || !item.protected {
             Button(chosen ? "移出清单" : "加入清单") {
                 guard !item.protected, !readOnly else { return }
                 if chosen { selection.remove(item.id) } else { selection.insert(item.id) }
             }
             .disabled(item.protected || readOnly)
             .controlSize(.large).padding(.bottom, 16)
+            }
         }
         .background(.regularMaterial)
     }

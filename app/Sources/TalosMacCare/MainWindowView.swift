@@ -268,19 +268,64 @@ private struct PageFinder: View {
     }
 }
 
+private struct AppearanceSample: View {
+    let style: OrbitAppearance
+
+    var body: some View {
+        ZStack {
+            miniature(dark: style == .dark)
+            if style == .system {
+                miniature(dark: true).mask(alignment: .trailing) { Rectangle().frame(width: 50) }
+            }
+        }
+        .frame(width: 100,height: 62)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityHidden(true)
+    }
+
+    private func miniature(dark: Bool) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 5) {
+                HStack(spacing: 2) {
+                    ForEach(0..<3, id: \.self) { _ in Circle().fill(.gray.opacity(0.58)).frame(width: 3,height: 3) }
+                }
+                RoundedRectangle(cornerRadius: 2).fill(Color.blue).frame(width: 17, height: 5)
+                Spacer(minLength: 2)
+            }
+            .padding(.top, 9).frame(width: 27)
+            .background(dark ? Color(white: 0.23) : Color(white: 0.91))
+            OrbitMiniRing(segments: [(.blue,5),(.mint,3),(.purple,2)], size: 32)
+                .frame(maxWidth: .infinity)
+        }
+        .background(dark ? Color(white: 0.13) : .white)
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var state: AppState
+    @State private var clearGrowth = false
+    @State private var shorterPeriod: Int?
     private var t: TalosTheme { state.theme }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 section("外观", icon: "circle.lefthalf.filled") {
-                    row("界面主题", "主窗口和菜单栏面板使用相同的外观。") {
-                        Picker("界面主题", selection: $state.appearance) {
-                            ForEach(OrbitAppearance.allCases) { Text($0.label).tag($0) }
-                        }.labelsHidden().pickerStyle(.segmented).frame(width: 240)
-                    }
+                    HStack(spacing: 26) {
+                        ForEach(OrbitAppearance.allCases) { style in
+                            Button { state.appearance = style } label: {
+                                VStack(spacing: 6) {
+                                    AppearanceSample(style: style)
+                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                            .strokeBorder(state.appearance == style ? t.primaryBg : t.borderDefault,
+                                                          lineWidth: state.appearance == style ? 2.5 : 1))
+                                    Text(style.label).font(.callout)
+                                        .fontWeight(state.appearance == style ? .semibold : .regular)
+                                }
+                            }.buttonStyle(.plain).accessibilityLabel(style.label)
+                                .accessibilityAddTraits(state.appearance == style ? .isSelected : [])
+                        }
+                    }.frame(maxWidth: .infinity).accessibilityElement(children: .contain).accessibilityLabel("界面主题")
                     Divider()
                     row("应用图标", "用于 Dock，侧栏始终显示 T 形主标。") {
                         Toggle("同步到菜单栏", isOn: $state.useTalosBallMenuBarIcon)
@@ -317,15 +362,17 @@ struct SettingsView: View {
                     }
                 }
                 safetySection
-                section("终端命令", icon: "terminal") {
-                    Text("通过 Homebrew 安装后，可在终端使用 orbit。")
+                DisclosureGroup {
+                    Text("通过 Homebrew 安装后，可在终端使用 orbit。").padding(.top, 8)
                     Text("brew tap Hanhan758/talos-orbit https://github.com/Hanhan758/talos-orbit && brew install --cask talos-orbit")
                         .font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
                         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                         .background(t.sunken, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
                     Text("orbit status  ·  orbit clean --dry-run  ·  orbit orphans --dry-run  ·  orbit ai-audit  ·  orbit ports")
                         .font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).textSelection(.enabled)
-                }
+                } label: {
+                    Label("终端命令",systemImage: "terminal").font(.headline)
+                }.talosCard(t, padding: 20)
                 HStack(spacing: 12) {
                     OrbitBrand(dark: state.isDarkMode, size: 24)
                     if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
@@ -377,6 +424,29 @@ struct SettingsView: View {
                 }
             }
             Divider()
+            if let prefs = state.growthPreferences {
+                row("容量历史", prefs.recording ? "自选目录的项目名用本机密钥生成代号。按自然日保留，过期记录在维护时清除。" : "自动记录已暂停，手动采样不保存。") {
+                    HStack(spacing: 10) {
+                        Toggle("记录容量", isOn: Binding(get: { prefs.recording }, set: { state.changeGrowth(recording: $0) }))
+                            .labelsHidden().toggleStyle(.switch)
+                        Picker("保留期限",selection: Binding(get: { prefs.keepDays }, set: { days in
+                            if days < prefs.keepDays { shorterPeriod = days } else { state.changeGrowth(keepDays: days) }
+                        })) {
+                            ForEach([7,30,91],id: \.self) { days in Text("\(days) 天").tag(days) }
+                        }.labelsHidden().frame(width: 92)
+                        Button("清除历史…") { clearGrowth = true }
+                    }.disabled(state.isUpdatingHistory || state.isExecutingMutation || state.insights.activeTab == .growth)
+                }
+                .alert("清除 Orbit 容量历史？", isPresented: $clearGrowth) {
+                    Button("取消",role:.cancel) {}
+                    Button("清除历史",role:.destructive) { state.changeGrowth(clear:true) }
+                } message: { Text("清除所有范围的容量采样，不会移除源文件或会话。此操作无法撤销。") }
+                .alert("缩短历史保留时间？",isPresented:Binding(get:{shorterPeriod != nil},set:{if !$0 {shorterPeriod=nil}}),presenting:shorterPeriod) { days in
+                    Button("取消", role:.cancel) {}
+                    Button("保留最近 \(days) 天", role:.destructive) { state.changeGrowth(keepDays:days) }
+                } message: { _ in Text("较早的容量采样将清除，原文件不受影响。") }
+                Divider()
+            }
             row("保护目录", "跳过记忆库、对话、配置、凭据和模型权重。最近 7 天活跃的项目默认不勾选。") {
                 Button("添加目录") { state.addCustomProtectedPath() }
             }

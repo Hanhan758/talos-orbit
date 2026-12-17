@@ -9,11 +9,6 @@ struct CleanView: View {
         let t = state.theme
         VStack(alignment: .leading, spacing: 16) {
             if state.selectedPage == .ai {
-                OrbitPageHeader(title: SidebarPage.ai.title, subtitle: "区分需要保留的模型、对话记录和可重建缓存。", theme: t) {
-                    Button("分析会话与快照") { state.openInsight(.ai) }
-                    Button { state.auditAiAssets() } label: { Label("重新体检", systemImage: "arrow.clockwise") }
-                        .disabled(state.isAuditingAi)
-                }
                 if state.isAuditingAi {
                     StoragePlaceholder(title: "正在统计 AI 资产占用…", scanning: true, theme: t)
                 } else if let report = state.aiAudit {
@@ -39,7 +34,17 @@ struct CleanView: View {
                 StoragePlaceholder(title: "点击「扫描缓存」查看可清理的项目", theme: t)
             }
         }
-        .padding(state.selectedPage == .ai || state.cleanPlan == nil ? 24 : 0)
+        .padding(state.selectedPage == .ai ? 20 : state.cleanPlan == nil ? 24 : 0)
+        .toolbar {
+            if state.selectedPage == .ai {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { state.openInsight(.ai) } label: { Label("AI 深查", systemImage: "sparkles") }
+                        .help("分析会话与快照")
+                    Button { state.auditAiAssets() } label: { Label("重新体检", systemImage: "arrow.clockwise") }
+                        .disabled(state.isAuditingAi).help("重新体检")
+                }
+            }
+        }
         .onChange(of: state.selectedPage, initial: true) { _, page in
             guard page == .ai else { return }
             filter = .all
@@ -56,116 +61,19 @@ func storageIcon(_ symbol: String, _ color: Color) -> some View {
         .accessibilityHidden(true)
 }
 
-private struct AssetReportView: View {
-    let report: AiAssetAuditReport
-    let theme: TalosTheme
-    let showCaches: () -> Void
-
-    var body: some View {
-        let mint = theme.viz(2)
-        let protected = Dictionary(grouping: report.items.filter(\.protected), by: \.category)
-        let categories = protected.keys.sorted()
-        let caches = report.items.filter { !$0.protected }
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Label("清理时自动跳过", systemImage: "lock.fill")
-                            .font(.system(size: 14, weight: .medium)).foregroundStyle(mint)
-                        Text(formatBytes(report.protectedBytes))
-                            .font(.system(size: 44, weight: .semibold, design: .rounded).monospacedDigit())
-                            .foregroundStyle(theme.textPrimary)
-                    }
-                    Spacer()
-                    Image(systemName: "checkmark.shield").font(.system(size: 60)).foregroundStyle(mint)
-                        .accessibilityHidden(true)
-                }
-                .padding(.horizontal, 24).padding(.vertical, 20)
-                .background(LinearGradient(colors: [.clear, mint.opacity(0.14)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing))
-                .talosCard(theme, padding: 0)
-
-                if protected.isEmpty {
-                    Text("本次体检未发现受保护的 AI 资产。").foregroundStyle(theme.textSecondary)
-                } else {
-                    VStack(spacing: 0) {
-                        ForEach(categories, id: \.self) { key in
-                            let items = protected[key] ?? []
-                            let icon = key.contains("记忆") ? "bubble.left.and.bubble.right" : (key.contains("配置") ? "key" : "shippingbox")
-                            if key != categories.first { Divider() }
-                            DisclosureGroup {
-                                assetDetails(items)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    storageIcon(icon, mint)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(key).fontWeight(.semibold)
-                                        Text(items.map(\.name).joined(separator: " · "))
-                                            .font(.system(size: 13)).foregroundStyle(theme.textSecondary)
-                                            .lineLimit(1).truncationMode(.tail)
-                                    }
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    Text(formatBytes(items.reduce(0) { $0 + $1.bytes })).monospacedDigit().fixedSize()
-                                    Image(systemName: "lock").foregroundStyle(mint).accessibilityLabel("受保护")
-                                }
-                                .padding(.vertical, 12)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, 20).padding(.vertical, 4)
-                    .talosCard(theme, padding: 0)
-                }
-                HStack(alignment: .top, spacing: 16) {
-                    DisclosureGroup {
-                        assetDetails(caches)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("可清理的智能体缓存").fontWeight(.semibold)
-                            Text("\(formatBytes(report.cleanableBytes)) · 可选项目以缓存扫描结果为准")
-                                .font(.system(size: 13)).foregroundStyle(theme.textSecondary)
-                        }
-                    }
-                    .disabled(caches.isEmpty)
-                    Spacer(minLength: 0)
-                    Button(action: showCaches) { Label("查看缓存", systemImage: "arrow.right") }
-                        .controlSize(.large)
-                }
-                .talosCard(theme)
-                Text("本次只读体检共统计 \(report.items.count) 项，占用 \(formatBytes(report.totalBytes))。")
-                    .font(.system(size: 13)).foregroundStyle(theme.textSecondary)
-            }
-            .font(.system(size: 14)).foregroundStyle(theme.textPrimary)
-            .padding(1)
-        }
-    }
-
-    private func assetDetails(_ items: [AiAssetEntry]) -> some View {
-        ForEach(items) { item in
-            Divider()
-            HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(item.name).fontWeight(.medium)
-                    Text(item.note.replacingOccurrences(of: "空间气泡", with: SidebarPage.clean.title))
-                        .foregroundStyle(theme.textSecondary)
-                    Text(displayPath(item.path)).foregroundStyle(theme.textTertiary)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                Text(formatBytes(item.bytes)).monospacedDigit().fixedSize()
-                Button("定位") {
-                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: item.path)])
-                }
-                .help("在访达中显示\(item.name)")
-            }
-            .font(.system(size: 13)).padding(.vertical, 8)
-        }
-    }
-}
-
 // MARK: - 缓存与构建产物共用选择和确认流程
 
 enum CacheGroup: String, CaseIterable {
     case all = "全部", developer = "开发工具", agent = "智能体", app = "应用"
+
+    var color: Color {
+        switch self {
+        case .all: .secondary
+        case .developer: .blue
+        case .agent: .purple
+        case .app: .teal
+        }
+    }
 
     init(_ item: PlanItem) {
         switch item.group {
@@ -186,18 +94,29 @@ struct StoragePlanView: View {
     let onScan: () -> Void
     let onConfirm: () -> Void
     @State private var bubbles = false
-    @State private var showInspector = true
+    @State private var inspectorOverride: Bool?
+    @State private var stackFilter: String?
+    private var showInspector: Bool {
+        get { inspectorOverride ?? !isArtifacts }
+        nonmutating set { inspectorOverride = newValue }
+    }
     @State private var inspectedID: String?
     @State private var scope: Scope = .all
     private var isArtifacts: Bool { plan.kind == "build-artifacts" }
 
-    private enum Scope { case all, selected, download }
+    private enum Scope { case all, selected, download, eligible, locked }
 
     var body: some View {
-        let source = filter == .all ? plan.items : plan.items.filter { CacheGroup($0) == filter }
+        let identities = isArtifacts ? Dictionary(plan.items.map { ($0.id, ArtifactIdentity($0)) }, uniquingKeysWith: { first, _ in first }) : [:]
+        let source = plan.items.filter { item in
+            if isArtifacts { return stackFilter == nil || identities[item.id]?.stack == stackFilter }
+            return filter == .all || CacheGroup(item) == filter
+        }
         let sourceCount = source.lazy.filter { !$0.protected && selection.contains($0.id) }.count
         let filtered = source.filter { item in
             switch scope {
+            case .eligible: !item.protected
+            case .locked: item.protected
             case .all: true
             case .selected: !item.protected && selection.contains(item.id)
             case .download: CleanupImpact(item).needsNetwork
@@ -207,6 +126,17 @@ struct StoragePlanView: View {
         let visible = bubbles ? Array(filtered.prefix(InteractiveBubbleMapView.limit)) : filtered
         let selected = plan.items.filter { !$0.protected && selection.contains($0.id) }
         let hidden = selected.count - visible.lazy.filter { !$0.protected && selection.contains($0.id) }.count
+        if isArtifacts && !plan.items.isEmpty {
+            ArtifactSummary(totals: ArtifactTotals(plan: plan, identities: identities), theme: theme,
+                            selection: Binding(get: { stackFilter }, set: { key in
+                                stackFilter = key
+                                scope = .all
+                            }), activeScope: scope == .eligible ? "可清理" : scope == .locked ? "受保护" : nil) { locked in
+                stackFilter = nil
+                let target: Scope = locked ? .locked : .eligible
+                scope = (scope == target) ? .all : target
+            }
+        }
         GeometryReader { proxy in
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -219,6 +149,16 @@ struct StoragePlanView: View {
                             if !selection.insert(node.id).inserted { selection.remove(node.id) }
                         }, theme: theme)
                         .disabled(readOnly).padding(12)
+                    } else if isArtifacts {
+                        ArtifactTable(items: visible, identities: identities, inspectedID: $inspectedID,
+                                      selection: $selection, readOnly: readOnly, theme: theme) { id in
+                            if showInspector && inspectedID == id {
+                                showInspector = false
+                            } else {
+                                inspectedID = id
+                                showInspector = true
+                            }
+                        }
                     } else {
                         CleanupTable(items: visible, inspectedID: $inspectedID, selection: $selection,
                                      readOnly: readOnly, theme: theme)
@@ -231,7 +171,7 @@ struct StoragePlanView: View {
                 if showInspector && !bubbles && !visible.isEmpty {
                     Divider()
                     if let item = visible.first(where: { $0.id == inspectedID }) ?? visible.first {
-                        CleanupInspector(item: item, selection: $selection, readOnly: readOnly, theme: theme)
+                        CleanupInspector(item: item, selection: $selection, readOnly: readOnly, theme: theme, artifact: identities[item.id])
                             .frame(width: min(252, max(210, proxy.size.width * 0.28)))
                     }
                 }
@@ -256,9 +196,11 @@ struct StoragePlanView: View {
     private var emptyLabel: String {
         if plan.items.isEmpty { return isArtifacts ? "未发现符合条件的构建产物" : "未发现可清理的缓存" }
         switch scope {
+        case .eligible: return "没有可清理的项目"
+        case .locked: return "没有受保护的项目"
         case .selected: return "当前分类没有已选项目"
         case .download: return "当前分类没有标注为需下载的项目"
-        case .all: return "未发现\(filter.rawValue)缓存"
+        case .all: return isArtifacts ? "没有匹配的构建产物" : "未发现\(filter.rawValue)缓存"
         }
     }
 
@@ -266,26 +208,46 @@ struct StoragePlanView: View {
         HStack(spacing: 10) {
             Picker("显示", selection: $scope) {
                 Text("全部 \(source.count)").tag(Scope.all)
+                if isArtifacts {
+                    Text("可清理").tag(Scope.eligible)
+                    Text("受保护").tag(Scope.locked)
+                }
                 Text("已选 \(sourceCount)").tag(Scope.selected)
                 Text("需下载").tag(Scope.download)
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             if !isArtifacts {
+                let groups = CacheGroup.allCases.filter { $0 != .all }
+                let amounts = Dictionary(grouping: plan.items.filter { !$0.protected }, by: CacheGroup.init)
+                    .mapValues { $0.reduce(UInt64(0)) { $0 + $1.bytes } }
+                OrbitMiniRing(segments: groups.map { ($0.color, amounts[$0] ?? 0) }, size: 22)
+                    .help(groups.map { $0.rawValue + " " + formatBytes(amounts[$0] ?? 0) }.joined(separator: " · "))
                 Menu {
                     Picker("来源", selection: $filter) {
-                        ForEach(CacheGroup.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        ForEach(CacheGroup.allCases, id: \.self) { value in
+                            let bytes = value == .all ? plan.totalBytes : amounts[value] ?? 0
+                            Text(value.rawValue + "  " + formatBytes(bytes)).tag(value)
+                        }
                     }
                 } label: {
-                    Label(filter == .all ? "来源" : filter.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                    Text(filter == .all ? "来源" : filter.rawValue)
                 }
-                .fixedSize().help("按缓存来源筛选")
+                .menuStyle(.borderlessButton).fixedSize().help("按缓存来源筛选")
             }
             Spacer(minLength: 0)
-            Text("扫描到 \(formatBytes(plan.totalBytes))")
-                .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
-                .multilineTextAlignment(.trailing)
+            if isArtifacts {
+                if let stackFilter {
+                    Button { self.stackFilter = nil } label: {
+                        Label(stackFilter, systemImage: "xmark.circle.fill")
+                    }.buttonStyle(.plain).lineLimit(1).help("清除类型筛选")
+                }
+            } else {
+                Text(formatBytes(source.filter { !$0.protected }.reduce(UInt64(0)) { $0 + $1.bytes }))
+                    .font(.callout.monospacedDigit()).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+            }
         }
-        .padding(.horizontal, 16).padding(.vertical, 12)
+        .padding(.horizontal, isArtifacts ? 8 : 16).padding(.vertical, isArtifacts ? 6 : 12)
     }
 
     private func footer(selected: [PlanItem], hidden: Int, limited: Bool) -> some View {
@@ -294,6 +256,7 @@ struct StoragePlanView: View {
             if hidden > 0 || limited {
                 Button(hidden > 0 ? "已选项目中有 \(hidden) 项未显示，查看全部" : "查看全部 \(plan.items.count) 项") {
                     filter = .all
+                    stackFilter = nil
                     scope = .all
                     bubbles = false
                 }.buttonStyle(.link).font(.callout)
@@ -306,7 +269,7 @@ struct StoragePlanView: View {
                     selection = selected.isEmpty ? Set(defaults) : []
                 }.buttonStyle(.link).disabled(readOnly || (selected.isEmpty && defaults.isEmpty))
                 Button("核对所选…", action: onConfirm)
-                    .buttonStyle(.borderedProminent).disabled(readOnly || selected.isEmpty)
+                    .buttonStyle(OrbitPrimaryButton(theme: theme)).disabled(readOnly || selected.isEmpty)
                     .help("核对后再次确认才会移入废纸篓")
             }
         }
@@ -316,7 +279,7 @@ struct StoragePlanView: View {
     private func bubble(_ item: PlanItem) -> BubbleNode {
         let tip = [item.title, item.category, formatBytes(item.bytes), CleanupImpact(item).rawValue, item.reason]
             .compactMap { $0 }.joined(separator: "\n")
-        return BubbleNode(id: item.id, title: item.title, subtitle: item.category, bytes: item.bytes,
+        return BubbleNode(id: item.id, title: isArtifacts ? ArtifactIdentity(item).project : item.title, subtitle: item.category, bytes: item.bytes,
                           color: theme.seriesColor(item.category), selected: !item.protected && selection.contains(item.id),
                           protected: item.protected, helpText: tip, iconPath: nil)
     }

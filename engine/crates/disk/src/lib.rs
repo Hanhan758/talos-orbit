@@ -155,6 +155,7 @@ fn measure(
     custom: &[String],
     cancel: &AtomicBool,
 ) -> Option<Partial> {
+    if protection::no_scan(path) {return None}
     let text = path.to_string_lossy().into_owned();
     let meta = fs::symlink_metadata(path).ok()?;
     if meta.dev() != root_dev {
@@ -179,7 +180,7 @@ fn measure(
             .process_read_dir(move |_, _, _, children| {
                 for entry in children.iter_mut().flatten() {
                     if entry.file_type.is_dir()
-                        && entry.metadata().is_ok_and(|m| m.dev() != root_dev)
+                        && (protection::no_scan_name(&entry.file_name) || entry.metadata().is_ok_and(|m| m.dev() != root_dev))
                     {
                         entry.read_children_path = None;
                     }
@@ -193,6 +194,11 @@ fn measure(
                 p.entry.permission_gaps += 1;
                 continue;
             };
+            if protection::no_scan_name(e.file_name()) {
+                p.entry.permission_gaps+=1;
+                reason=Some("含未扫描的私密项目，已阻止移除。".into());
+                continue;
+            }
             let file = e.path();
             if reason.is_none() && protection::is_protected_entry(&file) {
                 reason = Some("目录内含受保护文件，请进入下一级查看。".into());
@@ -228,7 +234,9 @@ pub fn scan_directory_with_protected(
     custom: &[String],
     cancelled: &Arc<AtomicBool>,
 ) -> Result<DiskScanResult, SecurityError> {
+    if protection::no_scan(Path::new(raw_path)) {return Err(SecurityError::PermissionViolation("私密目录不可扫描。".into()))}
     let root = canonical_no_symlink(raw_path)?;
+    if protection::no_scan(&root) {return Err(SecurityError::PermissionViolation("私密目录不可扫描。".into()))}
     let m = fs::symlink_metadata(&root)?;
     if !m.is_dir() {
         return Err(SecurityError::InvalidPath(
@@ -246,6 +254,7 @@ pub fn scan_directory_with_protected(
             return Ok(cancelled_res(&root));
         }
         match e {
+            Ok(child) if protection::no_scan_name(&child.file_name()) => result.permission_gaps+=1,
             Ok(child) => children.push(child.path()),
             Err(_) => result.permission_gaps += 1,
         }
@@ -345,6 +354,9 @@ pub fn build_disk_trash_items_with_protected(
     paths: &[String],
     custom: &[String],
 ) -> Result<Vec<PlanItem>, SecurityError> {
+    if protection::no_scan(Path::new(raw_root)) || paths.iter().any(|x|protection::no_scan(Path::new(x))) {
+        return Err(SecurityError::PermissionViolation("私密目录不可操作。".into()));
+    }
     let root = canonical_no_symlink(raw_root)?;
     let home = user_home();
     let mut unique = Vec::new();
@@ -384,6 +396,20 @@ pub fn build_disk_trash_items_with_protected(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+    #[test]
+    fn disk_omits_private_roots_and_prunes_descendants() {
+        let t=tempdir().unwrap();
+        let base=t.path().join("Folder");
+        for path in [t.path().join("CONFIDENTIAL"),base.join("sanctum.ontos")] {
+            fs::create_dir_all(&path).unwrap();fs::write(path.join("opaque"),[0;8192]).unwrap();
+            assert!(scan_directory(path.to_str().unwrap(),&flag()).is_err());
+        }
+        fs::write(base.join("safe"),[1;8192]).unwrap();
+        let map=scan_directory(t.path().to_str().unwrap(),&flag()).unwrap();
+        assert_eq!(map.total_files,1);assert_eq!(map.entries.len(),1);
+        assert!(map.entries[0].protected && map.permission_gaps>=2);
+        assert!(!serde_json::to_string(&map).unwrap().contains("CONFIDENTIAL"));
+    }
     fn flag() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))
     }

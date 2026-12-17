@@ -199,7 +199,7 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
         .filter_map(|&(id, name, category, rel, protected, note)| {
             if cancelled.load(Ordering::Relaxed) { return None; }
             let p = home_root.join(rel);
-            if !p.exists() { return None; }
+            if protection::no_scan(&p) || talos_security::fs_guard::canonical_no_symlink(p.to_str()?).is_err() { return None; }
             let (bytes, extra) = if protected {
                 (measure_bytes(&p, cancelled), None)
             } else {
@@ -280,6 +280,7 @@ pub fn execute_clean_item_with_protected(
 fn measure_bytes(path: &Path, cancelled: &Arc<AtomicBool>) -> u64 {
     let mut seen = HashSet::new();
     WalkDir::new(path).skip_hidden(false).follow_links(false)
+        .process_read_dir(|_,_,_,children|children.retain(|e|e.as_ref().map_or(true,|v|!protection::no_scan_name(&v.file_name))))
         .parallelism(jwalk::Parallelism::Serial)
         .into_iter()
         .take_while(|_| !cancelled.load(Ordering::Relaxed))

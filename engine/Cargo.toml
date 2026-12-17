@@ -12,21 +12,21 @@ members = [
 ]
 
 [workspace.package]
-version = "2.4.0"
+version = "2.4.1"
 edition = "2024"
 license-file = "../LICENSE"
 authors = ["TALOS"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 thiserror = "2"
 hmac = "0.12"
 sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
 libc = "0.2"
-chrono = { version = "0.4", features = ["clock", "serde"] }
+time = { version = "0.3.55", features = ["serde-human-readable", "formatting", "parsing", "local-offset", "macros"] }
 rayon = "1"
 jwalk = "0.8"
 sysinfo = "0.33"

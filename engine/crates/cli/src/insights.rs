@@ -8,32 +8,14 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use talos_security::fs_guard::canonical_no_symlink;
-pub fn private(path: &Path) -> bool {
-    path.components().any(|c| {
-        let s = c.as_os_str().to_string_lossy().to_lowercase();
-        matches!(
-            s.as_str(),
-            ".ssh"
-                | ".aws"
-                | ".gnupg"
-                | "keychains"
-                | ".talos-private"
-                | "customers"
-                | "sanctum"
-                | "mail"
-                | "messages"
-                | "cloudstorage"
-                | "mobile documents"
-        ) || s.contains("confidential")
-            || s.contains("sanctum.ontos")
-    })
-}
+pub use talos_security::protection::no_scan as private;
 pub fn scan_root(p: &Value) -> Result<PathBuf, String> {
     let raw = p
         .get("path")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or("请先选择一个文件夹。")?;
+    if private(Path::new(raw)) {return Err("私密目录不参与分析。".into())}
     let root = canonical_no_symlink(raw).map_err(|e| e.to_string())?;
     if private(&root) || !root.is_dir() || root.parent().is_none() {
         return Err("请选择普通项目或资料目录，私密库和系统根目录不参与分析。".into());
