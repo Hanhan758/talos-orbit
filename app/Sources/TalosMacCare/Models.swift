@@ -2,7 +2,7 @@ import Foundation
 
 // 侧栏、驾驶舱快捷入口与菜单栏共用同一个目的地。
 enum SidebarPage: Hashable {
-    case cockpit, monitor, clean, ai, disk(DiskSubMode), apps(AppsSubTab), settings
+    case cockpit, monitor, clean, ai, insights, disk(DiskSubMode), apps(AppsSubTab), settings
 
     var sidebarItem: SidebarPage {
         switch self {
@@ -16,6 +16,7 @@ enum SidebarPage: Hashable {
         switch self {
         case .cockpit: "概览"
         case .monitor: "系统监测"
+        case .insights: "存储体检"
         case .ai: "AI 资产"
         case .clean: "缓存清理"
         case .disk(let mode): mode.title
@@ -28,6 +29,7 @@ enum SidebarPage: Hashable {
         switch self {
         case .cockpit: "macbook"
         case .monitor: "waveform.path.ecg"
+        case .insights: "chart.xyaxis.line"
         case .ai: "lock.shield"
         case .clean: "sparkles"
         case .disk(.sunburst): "internaldrive"
@@ -136,8 +138,8 @@ struct MonitorSample: Identifiable {
     }
 }
 
-struct DiskEntry: Decodable, Identifiable { let id, name, path: String; let isDir, protected: Bool; let bytes, fileCount, permissionGaps: UInt64; let percentOfParent: Double; let protectedReason: String? }
-struct DiskScanResult: Decodable { let rootPath, accountingNote: String; let totalBytes, totalFiles, permissionGaps: UInt64; let gapSamples: [String]; let entries: [DiskEntry]; let cancelled: Bool }
+struct DiskEntry: Decodable, Identifiable { let id, name, path: String; let isDir, protected: Bool; let bytes, fileCount, permissionGaps: UInt64; let percentOfParent: Double; let protectedReason: String?; var exclusiveBytes, sharedBytes, allocatedBytes, logicalBytes, unknownBytes, hardLinkDuplicates: UInt64? }
+struct DiskScanResult: Decodable { let rootPath, accountingNote: String; let totalBytes, totalFiles, permissionGaps: UInt64; let gapSamples: [String]; let entries: [DiskEntry]; let cancelled: Bool; var totalExclusiveBytes, totalSharedBytes, totalAllocatedBytes, totalLogicalBytes, totalUnknownBytes, hardLinkDuplicates: UInt64? }
 
 struct InstalledApp: Decodable, Identifiable { let id, name, bundleId, version, path: String; let bytes: UInt64; let running, protected: Bool; let protectedReason: String? }
 struct AppsListPayload: Decodable { let apps: [InstalledApp] }
@@ -156,6 +158,8 @@ struct UserSettingsPayload: Decodable { let customProtectedPaths: [String] }
 struct PlanItemMetadata: Decodable {
     let targetVersion, currentVersion, token, provider: String?
     var ruleId: String? = nil
+    var sourcePath, sha256: String?
+    var fileBytes: UInt64? = nil
 }
 struct PlanItem: Decodable, Identifiable {
     let id, title, category: String; let group, path, reason: String?; let bytes: UInt64
@@ -167,6 +171,7 @@ struct PlanPayload: Decodable, Identifiable {
     var id: String { planId }
     var effectSummary: String {
         switch effect {
+        case "deduplicate": "使用 APFS 写时复制保留两个独立路径。将再次核对内容与权限，修改任一文件不会改动另一份。"
         case "trash": "所选项目会安全移入废纸篓，可在 Finder 随时恢复。"
         case "update": "由本机 Homebrew 执行版本绑定更新；更新前请退出对应应用。"
         case "enable-startup": "仅启用所选的当前用户域启动项，并核实持久状态。"

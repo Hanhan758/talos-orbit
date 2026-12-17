@@ -12,16 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use talos_protocol::{ExecutionItemResult, ItemStatus, PlanItem};
 use talos_security::fs_guard::{capture_snapshot, verify_snapshot};
+use talos_security::protection;
 
 type RuleTuple = (&'static str, &'static str, &'static str, &'static str, &'static str, bool, bool, &'static str);
 type CleanJob = (PathBuf, String, &'static str, &'static str, &'static str, &'static str, bool, &'static str);
-
-const FORBIDDEN_SEGMENTS: &[&str] = &[
-    "noos", "sanctum", "memory", "brain", "conversations", "transcripts", "skills", "rules",
-    "mcp", "keychains", ".ssh", ".gnupg", ".ollama/models", "ollama/models", "huggingface/hub",
-    "lm-studio/models", ".lmstudio/models", "com.apple.tcc", "com.apple.bird", "cloudkit",
-];
-const FORBIDDEN_EXTS: &[&str] = &["gguf", "safetensors", "ckpt", "pt", "pth", "onnx", "env"];
 
 /// (id, group, category, title, rel_to_home, whole_dir, default_selected, reason)
 const RULES: &[RuleTuple] = &[
@@ -85,41 +79,19 @@ pub struct AiAssetAuditReport {
 }
 
 pub fn is_forbidden_asset_path(path: &Path) -> bool {
-    let lower = path.to_string_lossy().to_lowercase();
-    if FORBIDDEN_SEGMENTS.iter().any(|s| lower.contains(&format!("/{s}/")) || lower.ends_with(&format!("/{s}"))) {
-        return true;
-    }
-    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| FORBIDDEN_EXTS.contains(&e.to_lowercase().as_str())) {
-        return true;
-    }
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-        let nl = n.to_lowercase();
-        nl == ".env" || nl.starts_with(".env.") || nl.contains("settings.json")
-            || nl.contains("credentials") || nl.contains("token") || nl.ends_with(".key") || nl.ends_with(".pem")
-    })
-}
-
-fn normalize_for_compare(path: &Path) -> String {
-    fs::canonicalize(path)
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .trim_end_matches('/')
-        .to_lowercase()
+    protection::builtin_matches(path, &protection::current_home())
 }
 
 pub fn is_user_protected_path(path: &Path, custom_protected: &[String]) -> bool {
-    let raw_norm = path.to_string_lossy().trim_end_matches('/').to_lowercase();
-    let canon_norm = normalize_for_compare(path);
-    custom_protected.iter().any(|raw| {
-        let trimmed = raw.trim().trim_end_matches('/');
-        if trimmed.is_empty() { return false; }
-        let t_raw = trimmed.to_lowercase();
-        let t_canon = normalize_for_compare(Path::new(trimmed));
-        raw_norm == t_raw
-            || raw_norm.starts_with(&format!("{t_raw}/"))
-            || canon_norm == t_canon
-            || canon_norm.starts_with(&format!("{t_canon}/"))
-    })
+    protection::custom_matches(path, custom_protected)
+}
+
+/// 专用规则优先。相同路径只收一次，通用规则不再把子项的父目录整包列入。
+fn push_candidate(jobs: &mut Vec<CleanJob>, seen: &mut HashSet<PathBuf>, job: CleanJob) {
+    let p = &job.0;
+    if seen.contains(p) || seen.iter().any(|q| q.starts_with(p) || p.starts_with(q)) { return; }
+    seen.insert(p.clone());
+    jobs.push(job);
 }
 
 /// 全核并行扫描白名单候选（兼容无自定义保护路径签名）
@@ -143,17 +115,28 @@ pub fn scan_clean_candidates_with_protected(
         if meta.file_type().is_symlink() { continue; }
 
         if whole {
-            if !is_forbidden_asset_path(&target) && !is_user_protected_path(&target, custom_protected) && seen.insert(target.clone()) {
-                jobs.push((target, title.into(), id, group, cat, reason, def_sel, ""));
+            if protection::reason(&target, home_root, custom_protected).is_none() {
+                push_candidate(&mut jobs, &mut seen, (target, title.into(), id, group, cat, reason, def_sel, ""));
             }
         } else if let Ok(rd) = fs::read_dir(&target) {
             for entry in rd.flatten() {
                 let child = entry.path();
-                if is_forbidden_asset_path(&child) || is_user_protected_path(&child, custom_protected) || !seen.insert(child.clone()) { continue; }
+                if protection::reason(&child, home_root, custom_protected).is_some() { continue; }
                 if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
                 let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if id == "user-caches" && name.starts_with("com.apple.") { continue; }
-                jobs.push((child, format!("{title} · {name}"), id, group, cat, reason, def_sel, ""));
+                // 专用规则命中 Chrome 时保留 Google 目录的其他同级缓存，避免父级吞掉例外。
+                if id == "user-caches" && child.is_dir() && seen.iter().any(|q| q != &child && q.starts_with(&child)) {
+                    if let Ok(children) = fs::read_dir(&child) {
+                        for next in children.flatten() {
+                            let part = next.path();
+                            let label = format!("{title} · {name}/{}", next.file_name().to_string_lossy());
+                            push_candidate(&mut jobs, &mut seen, (part, label, id, group, cat, reason, def_sel, ""));
+                        }
+                    }
+                    continue;
+                }
+                push_candidate(&mut jobs, &mut seen, (child, format!("{title} · {name}"), id, group, cat, reason, def_sel, ""));
             }
         }
     }
@@ -161,7 +144,7 @@ pub fn scan_clean_candidates_with_protected(
     let items = Mutex::new(Vec::with_capacity(jobs.len()));
     jobs.into_par_iter().for_each(|(path, full_title, id, group, cat, reason, def_sel, _)| {
         if cancelled.load(Ordering::SeqCst) { return; }
-        let bytes = measure_bytes(&path, cancelled);
+        let Ok(bytes) = protection::cleanable_bytes(&path, home_root, custom_protected, cancelled) else { return; };
         if bytes == 0 { return; }
         if let Ok(snap) = capture_snapshot(&path) {
             items.lock().unwrap().push(PlanItem {
@@ -188,6 +171,10 @@ pub fn scan_clean_candidates_with_protected(
 
 /// AI 资产只读体检：全景盘点受保护的模型权重/记忆库与可安全清理的 AI 缓存
 pub fn audit_ai_assets(home_root: &Path, cancelled: &Arc<AtomicBool>) -> AiAssetAuditReport {
+    audit_ai_assets_with_protected(home_root, &[], cancelled)
+}
+
+pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[String], cancelled: &Arc<AtomicBool>) -> AiAssetAuditReport {
     let specs: &[(&str, &str, &str, &str, bool, &str)] = &[
         ("ollama-models", "Ollama 本地模型权重", "本地大模型权重", ".ollama/models", true, "硬编码永久保护，不参与任何自动清理。"),
         ("hf-hub", "HuggingFace 模型缓存", "本地大模型权重", ".cache/huggingface/hub", true, "硬编码永久保护，避免重复下载数十 GB 权重。"),
@@ -197,6 +184,7 @@ pub fn audit_ai_assets(home_root: &Path, cancelled: &Arc<AtomicBool>) -> AiAsset
         ("noos-store", "Noos 个人知识与外脑", "Agent 记忆库", ".local/share/noos", true, "个人认知底座，永久受黑名单保护。"),
         ("claude-projects", "Claude Code 会话记录", "Agent 记忆库", ".claude/projects", true, "历史编码会话与上下文，受保护。"),
         ("codex-home", "Codex CLI 配置与历史", "Agent 配置", ".codex", true, "Codex 配置与状态目录，核心资产受保护。"),
+        ("cursor-snapshots", "Cursor / Grok Build 检查点", "Agent 记忆库", "Library/Application Support/Cursor/snapshots", true, "快照可能引用其他智能体的会话。请勿按文件年龄单独删除对象包。"),
         ("cursor-user", "Cursor 规则与工作区配置", "Agent 配置", "Library/Application Support/Cursor/User", true, "IDE 设置、快捷键与规则，受保护。"),
         ("playwright-cache", "Playwright 浏览器内核", "可清理 AI 缓存", "Library/Caches/ms-playwright", false, "自动化测试浏览器内核，可在空间气泡按需清理。"),
         ("puppeteer-cache", "Puppeteer 浏览器缓存", "可清理 AI 缓存", ".cache/puppeteer", false, "临时浏览器内核，可安全清理。"),
@@ -212,16 +200,24 @@ pub fn audit_ai_assets(home_root: &Path, cancelled: &Arc<AtomicBool>) -> AiAsset
             if cancelled.load(Ordering::Relaxed) { return None; }
             let p = home_root.join(rel);
             if !p.exists() { return None; }
-            let bytes = measure_bytes(&p, cancelled);
+            let (bytes, extra) = if protected {
+                (measure_bytes(&p, cancelled), None)
+            } else {
+                match protection::cleanable_bytes(&p, home_root, custom_protected, cancelled) {
+                    Ok(bytes) => (bytes, None),
+                    Err(reason) => (measure_bytes(&p, cancelled), Some(reason)),
+                }
+            };
+            let protected = protected || extra.is_some();
             if bytes == 0 { return None; }
             Some(AiAssetEntry {
                 id: id.into(),
                 name: name.into(),
-                category: category.into(),
+                category: if extra.is_some() { "受保护目录".into() } else { category.into() },
                 path: p.to_string_lossy().into_owned(),
                 bytes,
                 protected,
-                note: note.into(),
+                note: extra.unwrap_or_else(|| note.into()),
             })
         })
         .collect();
@@ -257,16 +253,15 @@ pub fn execute_clean_item_with_protected(
     if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return mk(ItemStatus::Skipped, 0, "目标为符号链接，已拒绝删除。".into());
     }
-    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    if is_forbidden_asset_path(path) || is_forbidden_asset_path(&canon) {
-        return mk(ItemStatus::Skipped, 0, "命中绝对保护黑名单，拒绝删除。".into());
-    }
-    if is_user_protected_path(path, custom_protected) || is_user_protected_path(&canon, custom_protected) {
-        return mk(ItemStatus::Skipped, 0, "命中用户自定义保护目录，拒绝删除。".into());
+    if let Some(why) = protection::tree_reason(path, &protection::current_home(), custom_protected, &AtomicBool::new(false)) {
+        return mk(ItemStatus::Skipped, 0, why);
     }
     let Some(ref snap) = item.snapshot else {
         return mk(ItemStatus::Skipped, 0, "缺少文件快照校验信息，已拒绝删除。".into());
     };
+    if snap.path != *raw {
+        return mk(ItemStatus::Skipped, 0, "目标路径与计划快照不符。".into());
+    }
     match verify_snapshot(snap) {
         Ok(true) => {}
         Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
@@ -283,15 +278,18 @@ pub fn execute_clean_item_with_protected(
 }
 
 fn measure_bytes(path: &Path, cancelled: &Arc<AtomicBool>) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else { return 0 };
-    if !meta.is_dir() { return meta.blocks().saturating_mul(512).max(meta.len()); }
+    let mut seen = HashSet::new();
     WalkDir::new(path).skip_hidden(false).follow_links(false)
         .parallelism(jwalk::Parallelism::Serial)
         .into_iter()
         .take_while(|_| !cancelled.load(Ordering::Relaxed))
-        .filter_map(|e| e.ok().and_then(|x| x.metadata().ok()))
-        .filter(|m| m.is_file())
-        .map(|m| m.blocks().saturating_mul(512).max(m.len()))
+        .filter_map(|e| {
+            let entry = e.ok()?;
+            let m = entry.metadata().ok()?;
+            if !m.is_file() { return None; }
+            if m.nlink() > 1 && !seen.insert((m.dev(), m.ino())) { return None; }
+            Some(m.blocks().saturating_mul(512))
+        })
         .sum()
 }
 
@@ -402,5 +400,61 @@ mod tests {
         let r3 = execute_clean_item_with_protected(&item_link, None, &[]);
         assert_eq!(r3.status, ItemStatus::Skipped);
         assert!(link.symlink_metadata().is_ok());
+    }
+
+    #[test]
+    fn clean_plan_has_no_overlapping_paths_and_preserves_siblings() {
+        let h = tempdir().unwrap();
+        let c = h.path().join("Library/Caches");
+        for name in ["Google/Chrome", "Google/Separate", "ms-playwright/Webkit", "ms-playwright/Chromium"] {
+            let d = c.join(name);
+            fs::create_dir_all(&d).unwrap();
+            fs::write(d.join("data.bin"), vec![1; 4096]).unwrap();
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        let plan = scan_clean_candidates(h.path(), &cancel);
+        assert_eq!(plan.len(), 4);
+        for (i, left) in plan.iter().enumerate() {
+            let path = Path::new(left.path.as_deref().unwrap());
+            assert!(plan.iter().enumerate().all(|(j, right)| i == j || !path.starts_with(right.path.as_deref().unwrap())));
+        }
+        let protected = [c.join("Google/Chrome").to_string_lossy().into_owned()];
+        let second = scan_clean_candidates_with_protected(h.path(), &protected, &cancel);
+        assert!(!second.iter().any(|i| i.path.as_deref().unwrap().contains("Google/Chrome")));
+        assert!(!second.iter().any(|i| Path::new(i.path.as_deref().unwrap()) == c.join("Google")));
+    }
+
+    #[test]
+    fn execute_rechecks_nested_database_and_new_custom_rules() {
+        let h = tempdir().unwrap();
+        let dir = h.path().join("Library/Caches/uv/child");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("blob"), vec![7; 4096]).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let plan = scan_clean_candidates(h.path(), &cancel);
+        assert_eq!(plan.len(), 1);
+        let trash = tempdir().unwrap();
+        let custom = [dir.to_string_lossy().into_owned()];
+        let it=&plan[0];
+        assert_eq!(execute_clean_item_with_protected(it,Some(trash.path()),&custom).status,ItemStatus::Skipped);
+        fs::write(dir.join("build.db"), b"fixture").unwrap();
+        assert!(scan_clean_candidates(h.path(), &cancel).is_empty());
+        assert_eq!(execute_clean_item(it,Some(trash.path())).status,ItemStatus::Skipped);
+        assert!(dir.join("blob").exists());
+    }
+
+    #[test]
+    fn custom_ai_protection_and_checkpoint_are_reflected_in_audit() {
+        let h=tempdir().unwrap();
+        let cursor=h.path().join("Library/Application Support/Cursor");
+        for name in ["snapshots","Cache"] {
+            let folder=cursor.join(name);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("data.bin"),vec![3;4096]).unwrap();
+        }
+        let report=audit_ai_assets_with_protected(h.path(),&[cursor.join("Cache/data.bin").to_string_lossy().into_owned()],&Arc::new(AtomicBool::new(false)));
+        assert_eq!(report.items.len(),2);
+        assert_eq!(report.cleanable_bytes,0);
+        assert!(report.items.iter().all(|r|r.protected));
     }
 }

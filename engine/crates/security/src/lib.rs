@@ -12,6 +12,8 @@ pub mod fs_guard;
 pub mod gate;
 pub mod journal;
 pub mod plan_store;
+pub mod protection;
+pub mod space;
 pub mod supervisor;
 
 use thiserror::Error;

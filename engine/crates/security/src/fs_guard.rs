@@ -106,7 +106,7 @@ pub fn verify_snapshot(expected: &FileSnapshot) -> Result<bool> {
     if fs::symlink_metadata(p).is_err() { return Ok(false); }
     let c = capture_snapshot(p)?;
     Ok(c.dev == expected.dev && c.ino == expected.ino && c.file_type == expected.file_type
-        && (c.file_type == "dir" || (c.size == expected.size && c.mtime_secs == expected.mtime_secs && c.mtime_nanos == expected.mtime_nanos)))
+        && c.size == expected.size && c.mtime_secs == expected.mtime_secs && c.mtime_nanos == expected.mtime_nanos)
 }
 
 pub fn create_exclusive_file(path: &Path) -> Result<File> {

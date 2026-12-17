@@ -253,6 +253,10 @@ struct OverviewView: View {
                 Text(state.aiAudit.map { "已排除 \(formatBytes($0.protectedBytes)) 的 AI 资产" } ?? "查看 AI 资产保护范围")
             }
             Spacer()
+            Button { state.openInsight(.growth) } label: {
+                Label("存储体检", systemImage: "chart.xyaxis.line")
+            }.help("查看增长趋势、会话分析、重复文件与保护范围")
+            Spacer()
             if let network = state.status?.network {
                 Button {
                     state.monitorMetric = .network
