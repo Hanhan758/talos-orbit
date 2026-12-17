@@ -207,7 +207,7 @@ fn main() {
     println!("{}", serde_json::to_string(&response).unwrap());
     // A one-shot mutation failure must also fail for shell callers. The serve
     // protocol instead keeps running and returns the same ok=false envelope.
-    if mapped_op == "execute" && !response.ok { std::process::exit(1); }
+    if matches!(mapped_op, "execute" | "stop-dev-process") && !response.ok { std::process::exit(1); }
 }
 
 fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> EngineResponse<Value> {
@@ -273,12 +273,12 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
             save_plan(op, job_id, if en { PlanKind::StartupEnable } else { PlanKind::StartupDisable }, if en { PlanEffect::EnableStartup } else { PlanEffect::DisableStartup }, items, vec![], json!({}))
         }
         "dev-ports" => ok(json!({ "ports": talos_runtime::list_listening_dev_ports() })),
-        "stop-dev-process" => match p.get("pid").and_then(|v| v.as_u64()) {
-            Some(pid) => {
-                let res = talos_runtime::stop_dev_process_gracefully(pid as u32);
+        "stop-dev-process" => match serde_json::from_value::<talos_runtime::StopProcessConfirmation>(p.clone()) {
+            Ok(confirmed) => {
+                let res = talos_runtime::stop_dev_process_gracefully(&confirmed);
                 if res.ok { ok(json!(res)) } else { err("STOP_DENIED", res.message) }
             }
-            None => err("BAD_REQUEST", "缺少 PID。".into()),
+            Err(_) => err("BAD_REQUEST", "缺少完整的进程与监听端口核对信息，请刷新后重试。".into()),
         },
         "execute" => execute_plan(op, job_id, p, cancel),
         other => err("UNKNOWN_OP", format!("不支持的操作：{other}")),
