@@ -1,6 +1,6 @@
 cask "talos-orbit" do
-  version "2.2.1"
-  sha256 "b13842be99c9efb816f9faa3fa86cf0296e3817f5d86f52dd2150c55f18376a9"
+  version "2.3.0"
+  sha256 "36076d9d4627f780329c3fb534b1f3522e3eb3587609ba23111dc494ba8aab21"
 
   url "https://github.com/Hanhan758/talos-orbit/releases/download/v#{version}/TALOS-Orbit-#{version}-arm64.zip",
       verified: "github.com/Hanhan758/talos-orbit/"
@@ -18,13 +18,6 @@ cask "talos-orbit" do
 
   app "TALOS Orbit.app"
   binary "#{appdir}/TALOS Orbit.app/Contents/Resources/Tools/talos-orbit-engine", target: "orbit"
-
-  postflight do
-    system_command "/usr/bin/xattr",
-                   args: ["-dr", "com.apple.quarantine", "#{appdir}/TALOS Orbit.app"],
-                   sudo: false,
-                   must_succeed: false
-  end
 
   zap trash: [
     "~/Library/Application Support/TALOS Orbit",

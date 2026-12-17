@@ -3,6 +3,16 @@ import XCTest
 @testable import TalosMacCare
 
 final class OrbitTests: XCTestCase {
+    func testLightDefaultPreservesExplicitAndLegacyChoices() {
+        XCTAssertEqual(OrbitAppearance.resolve(preference: nil, legacyDark: nil), .light)
+        XCTAssertEqual(OrbitAppearance.resolve(preference: "unknown", legacyDark: nil), .light)
+        XCTAssertEqual(OrbitAppearance.resolve(preference: nil, legacyDark: true), .dark)
+        XCTAssertEqual(OrbitAppearance.resolve(preference: nil, legacyDark: false), .light)
+        for choice in OrbitAppearance.allCases {
+            XCTAssertEqual(OrbitAppearance.resolve(preference: choice.rawValue, legacyDark: choice != .dark), choice)
+        }
+    }
+
     func testSidebarGroupsKeepPageSelected() {
         XCTAssertEqual(SidebarPage.apps(.startup).sidebarItem, .apps(.uninstall))
         XCTAssertEqual(SidebarPage.apps(.orphans).sidebarItem, .apps(.uninstall))

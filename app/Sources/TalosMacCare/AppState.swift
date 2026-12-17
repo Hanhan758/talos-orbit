@@ -92,11 +92,14 @@ enum OrbitAppearance: String, CaseIterable, Identifiable {
 
     static var saved: Self {
         let defaults = UserDefaults.standard
-        if let key = defaults.string(forKey: "orbit.appearance"), let choice = Self(rawValue: key) {
-            return choice
-        }
-        if let old = defaults.object(forKey: "orbit.isDarkMode") as? Bool { return old ? .dark : .light }
-        return .system
+        return resolve(preference: defaults.string(forKey: "orbit.appearance"),
+                       legacyDark: defaults.object(forKey: "orbit.isDarkMode") as? Bool)
+    }
+
+    static func resolve(preference: String?, legacyDark: Bool?) -> Self {
+        if let preference, let choice = Self(rawValue: preference) { return choice }
+        if let legacyDark { return legacyDark ? .dark : .light }
+        return .light
     }
 }
 

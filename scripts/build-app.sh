@@ -6,10 +6,12 @@ OUT_DIR="${1:-${TMPDIR:-/tmp}/talos-orbit-dist}"
 APP_BUNDLE="${OUT_DIR}/TALOS Orbit.app"
 
 echo "==> 1. 构建 Rust 单二进制引擎 (release)"
-(cd "${ROOT_DIR}/engine" && cargo build --release)
+(cd "${ROOT_DIR}/engine" && cargo build --release --locked)
 
 echo "==> 2. 构建 SwiftUI 壳与 TalosAskpass (release)"
-(cd "${ROOT_DIR}/app" && swift build -c release)
+# 发布包不保留指向构建机的 Swift 调试路径。
+(cd "${ROOT_DIR}/app" && swift build -c release -debug-info-format none \
+    -Xswiftc -file-prefix-map -Xswiftc "$(pwd -P)=Orbit")
 
 echo "==> 3. 组装 macOS .app 包 -> ${APP_BUNDLE}"
 rm -rf "${APP_BUNDLE}"
@@ -29,6 +31,8 @@ cp -R "${ROOT_DIR}/app/Resources/DevToolLogos" "${APP_BUNDLE}/Contents/Resources
 cp -R "${ROOT_DIR}/app/Resources/AppIcons" "${APP_BUNDLE}/Contents/Resources/"
 cp "${ROOT_DIR}/app/Resources/AppIcon.icns" "${APP_BUNDLE}/Contents/Resources/"
 cp "${ROOT_DIR}/app/Resources/theme.json" "${APP_BUNDLE}/Contents/Resources/"
+
+cp "${ROOT_DIR}/LICENSE" "${APP_BUNDLE}/Contents/Resources/LICENSE"
 
 if [[ -n "${APPLE_SIGN_IDENTITY:-}" ]]; then
     echo "==> 4. 使用 Developer ID 签名 (${APPLE_SIGN_IDENTITY})"
