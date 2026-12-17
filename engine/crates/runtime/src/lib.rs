@@ -12,6 +12,7 @@ pub struct DevPortEntry {
     pub id: String, pub pid: u32, pub process_name: String, pub port: u16,
     pub address: String, pub category: String, pub memory_bytes: u64, pub cpu_percent: f32,
     pub manageable: bool, pub reason: String,
+    pub started_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")] pub command_line: Option<String>,
 }
 
@@ -47,14 +48,15 @@ pub fn list_listening_dev_ports() -> Vec<DevPortEntry> {
                 let is_owner = uid_opt == Some(my_uid);
                 let is_sys = PROTECTED.iter().any(|&p| name.eq_ignore_ascii_case(p))
                     || po.and_then(|p| p.exe()).is_some_and(|e| { let s = e.to_string_lossy(); s.starts_with("/System/") || s.starts_with("/usr/libexec/") || s.starts_with("/usr/sbin/") });
-                let manageable = is_owner && pid != my_pid && !is_sys;
-                let reason = if !is_owner { "非当前用户进程，禁止停止。".into() } else if is_sys { "系统关键守护进程，已保护。".into() } else if pid == my_pid { "当前工具自身进程。".into() } else { "用户态本地服务，可 SIGTERM 优雅停止。".into() };
+                let started_at = po.map(|p| p.start_time()).filter(|&stamp| stamp > 0);
+                let manageable = is_owner && pid != my_pid && !is_sys && started_at.is_some();
+                let reason = if !is_owner { "非当前用户进程，禁止停止。".into() } else if is_sys { "系统关键守护进程，已保护。".into() } else if pid == my_pid { "当前工具自身进程。".into() } else if started_at.is_none() { "无法确认进程身份，请刷新。".into() } else { "用户态本地服务，可 SIGTERM 优雅停止。".into() };
                 dedup.insert((pid, port), DevPortEntry {
                     id: format!("port-{pid}-{port}"), pid, port, address: addr,
                     category: classify(&name, cmdline.as_deref().unwrap_or(""), port).into(),
                     memory_bytes: po.map(|p| p.memory()).unwrap_or(0),
                     cpu_percent: po.map(|p| ((p.cpu_usage() / logical) * 10.0).round() / 10.0).unwrap_or(0.0),
-                    manageable, reason, process_name: name, command_line: cmdline,
+                    manageable, reason, started_at, process_name: name, command_line: cmdline,
                 });
             }
             _ => {}
@@ -65,17 +67,46 @@ pub fn list_listening_dev_ports() -> Vec<DevPortEntry> {
     list
 }
 
-pub fn stop_dev_process_gracefully(target_pid: u32) -> StopProcessResult {
-    let Some(entry) = list_listening_dev_ports().into_iter().find(|e| e.pid == target_pid) else {
-        return StopProcessResult { pid: target_pid, ok: false, message: "未在监听列表中找到该进程。".into() };
-    };
-    if !entry.manageable {
-        return StopProcessResult { pid: target_pid, ok: false, message: format!("拒绝停止受保护进程：{}", entry.reason) };
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StopProcessConfirmation {
+    pub pid: u32,
+    pub process_name: String,
+    pub started_at: u64,
+    pub ports: Vec<u16>,
+}
+
+fn matches_confirmation(confirmed: &StopProcessConfirmation, listeners: &[DevPortEntry]) -> bool {
+    if confirmed.pid == 0 || confirmed.pid > libc::pid_t::MAX as u32
+        || confirmed.started_at == 0 || confirmed.ports.is_empty() {
+        return false;
     }
-    if unsafe { libc::kill(target_pid as libc::pid_t, libc::SIGTERM) } == 0 {
-        StopProcessResult { pid: target_pid, ok: true, message: format!("已向 {} (PID {}) 发送 SIGTERM。", entry.process_name, target_pid) }
+    let mut current: Vec<_> = listeners.iter().filter(|entry| entry.pid == confirmed.pid).collect();
+    current.sort_unstable_by_key(|entry| entry.port);
+    current.iter().all(|entry| entry.manageable
+        && entry.process_name == confirmed.process_name
+        && entry.started_at == Some(confirmed.started_at))
+        && current.iter().map(|entry| entry.port).eq(confirmed.ports.iter().copied())
+}
+
+pub fn stop_dev_process_gracefully(confirmed: &StopProcessConfirmation) -> StopProcessResult {
+    let pid = confirmed.pid;
+    let denied = || StopProcessResult { pid, ok: false, message: "进程身份、监听端口或管理权限已变化，请刷新后重新核对。".into() };
+    if !matches_confirmation(confirmed, &list_listening_dev_ports()) {
+        return denied();
+    }
+    // Refresh the process once more after collecting listeners, immediately before signaling.
+    let target = Pid::from_u32(pid);
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[target]), true, ProcessRefreshKind::nothing());
+    if !sys.process(target).is_some_and(|process| process.start_time() == confirmed.started_at
+        && process.name().to_string_lossy() == confirmed.process_name) {
+        return denied();
+    }
+    if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == 0 {
+        StopProcessResult { pid, ok: true, message: format!("已向 {} (PID {pid}) 发送 SIGTERM。", confirmed.process_name) }
     } else {
-        StopProcessResult { pid: target_pid, ok: false, message: format!("SIGTERM 失败：{}", std::io::Error::last_os_error()) }
+        StopProcessResult { pid, ok: false, message: format!("SIGTERM 失败：{}", std::io::Error::last_os_error()) }
     }
 }
 
@@ -106,5 +137,22 @@ mod tests {
         assert_eq!(classify("node", "npx vite --port 5173", 5173), "Node / 前端服务");
     }
     #[test]
-    fn refuses_to_stop_protected_pid_1() { assert!(!stop_dev_process_gracefully(1).ok); }
+    fn confirmation_matches_current_process_and_all_listeners() {
+        let confirmed = StopProcessConfirmation { pid: 42, process_name: "fixture".into(), started_at: 1_000, ports: vec![3000, 3001] };
+        let row = |port| DevPortEntry {
+            id: String::new(), pid: 42, process_name: "fixture".into(), port,
+            address: String::new(), category: String::new(), memory_bytes: 0, cpu_percent: 0.0,
+            manageable: true, reason: String::new(), started_at: Some(1_000), command_line: None,
+        };
+        let mut current = vec![row(3001), row(3000)];
+        assert!(matches_confirmation(&confirmed, &current));
+        current.pop();
+        assert!(!matches_confirmation(&confirmed, &current));
+        current.push(row(3000));
+        current[0].started_at = None;
+        assert!(!matches_confirmation(&confirmed, &current));
+        current[0].started_at = Some(1_000);
+        current[0].manageable = false;
+        assert!(!matches_confirmation(&confirmed, &current));
+    }
 }

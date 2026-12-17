@@ -469,15 +469,21 @@ final class AppState: ObservableObject {
         }) else { return }
         prepareConfirm("startup-plan", payload: ["labels": [entry.label], "enable": enable])
     }
-    func stopDevProcess(pid: UInt32) {
+    func stopDevProcess(pid: UInt32, processName: String, startedAt: UInt64, ports: [UInt16]) {
         bannerError = nil
         Task {
             do {
-                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", payload: ["pid": Int(pid)])
+                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", payload: [
+                    "pid": Int(pid), "processName": processName, "startedAt": startedAt, "ports": ports.map(Int.init)
+                ])
                 toastMessage = res.message
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 loadDevPorts()
-            } catch { bannerError = error.localizedDescription }
+            } catch EngineClientError.remoteError(_, let message) {
+                bannerError = message
+            } catch {
+                bannerError = "无法确认停止结果，请刷新并核对进程后再操作。"
+            }
         }
     }
     func scanAppUpdates() {

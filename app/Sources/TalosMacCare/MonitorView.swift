@@ -64,7 +64,7 @@ struct MonitorView: View {
             }
             .labelsHidden().pickerStyle(.segmented).frame(width: 204)
             Spacer(minLength: 0)
-            Button("查看峰值") { pinned = peak?.id }
+            Button(metric == .network ? "查看下载峰值" : "查看峰值") { pinned = peak?.id }
                 .disabled(samples.isEmpty)
             if historical {
                 Button(state.isWatchingStatus ? "返回实时" : "最新采样") { pinned = nil }

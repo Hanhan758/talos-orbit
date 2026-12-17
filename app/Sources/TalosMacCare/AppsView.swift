@@ -7,14 +7,17 @@ struct AppsView: View {
         let pid: UInt32
         let name: String
         let ports: [UInt16]
+        let startedAt: UInt64
 
         // 停止操作针对整个进程，核对范围必须覆盖搜索结果外的监听项。
         init?(pid: UInt32, entries: [DevPortEntry]) {
             let listeners = entries.filter { $0.pid == pid }
             guard let first = listeners.first,
-                  listeners.allSatisfy({ $0.manageable && $0.processName == first.processName }) else { return nil }
+                  let stamp = first.startedAt, stamp > 0,
+                  listeners.allSatisfy({ $0.manageable && $0.processName == first.processName && $0.startedAt == stamp }) else { return nil }
             self.pid = pid
             name = first.processName
+            startedAt = stamp
             ports = Set(listeners.map(\.port)).sorted()
         }
     }
@@ -98,7 +101,7 @@ struct AppsView: View {
                     state.bannerError = "进程、监听端口或管理权限已变化，请刷新后重新核对。"
                     return
                 }
-                state.stopDevProcess(pid: request.pid)
+                state.stopDevProcess(pid: request.pid, processName: request.name, startedAt: request.startedAt, ports: request.ports)
             }
         } message: { request in
             let ports = request.ports.map { String($0) }.joined(separator: "、")
@@ -468,7 +471,8 @@ struct AppsView: View {
                         if item.manageable {
                             Button {
                                 guard let request = StopRequest(pid: item.pid, entries: state.devPorts),
-                                      request.name == item.processName, request.ports.contains(item.port) else {
+                                      request.name == item.processName, request.startedAt == item.startedAt,
+                                      request.ports.contains(item.port) else {
                                     state.bannerError = "监听项已变化，请刷新后重新核对。"
                                     return
                                 }
