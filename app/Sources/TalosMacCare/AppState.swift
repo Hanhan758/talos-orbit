@@ -106,6 +106,8 @@ enum OrbitAppearance: String, CaseIterable, Identifiable {
 @MainActor
 final class AppState: ObservableObject {
     let engine = EngineClient()
+    @Published var insights = InsightState()
+    var samplingTask: Task<Void, Never>?
 
     @Published var selectedPage: SidebarPage = .cockpit {
         didSet { if selectedPage != oldValue { confirmationTicket = nil } }
@@ -228,6 +230,7 @@ final class AppState: ObservableObject {
         applyAppIcon()
         refreshGateStatus()
         startLiveMonitor()
+        scheduleGrowth()
         // 优先获取首页的缓存统计，再预加载其余只读列表。
         Task {
             try? await Task.sleep(nanoseconds: 250_000_000)
@@ -239,7 +242,7 @@ final class AppState: ObservableObject {
         }
     }
 
-    func shutdown() { engine.terminateAll() }
+    func shutdown() { samplingTask?.cancel(); engine.terminateAll() }
     func refreshGateStatus() { Task { if let gs: GateStatus = try? await engine.run(operation: "gate-status") { gateStatus = gs } } }
     func runSmartCheckup() { scanClean(); scanBuildArtifacts(); loadDevPorts() }
 
@@ -257,7 +260,7 @@ final class AppState: ObservableObject {
         pendingConfirmPlan == nil && latestExecutionSummary == nil && !isExecutingMutation && gateStatus?.locked != true
     }
 
-    private func presentConfirmation(_ plan: PlanPayload, selection: Set<String>? = nil) {
+    func presentConfirmation(_ plan: PlanPayload, selection: Set<String>? = nil) {
         guard canPresentConfirmation else { return }
         confirmationTicket = nil
         let ids = plan.items.filter { !$0.protected && (selection?.contains($0.id) ?? true) }.map(\.id)
@@ -380,6 +383,16 @@ final class AppState: ObservableObject {
             do {
                 let saved: UserSettingsPayload = try await engine.run(operation: "settings-save", payload: ["customProtectedPaths": paths])
                 customProtectedPaths = saved.customProtectedPaths
+                confirmationTicket = nil
+                pendingConfirmPlan = nil
+                pendingConfirmIds.removeAll()
+                selectedDiskPaths.removeAll()
+                selectedArtifactIds.removeAll()
+                selectedOrphanIds.removeAll()
+                selectedAppPaths.removeAll()
+                artifactsPlan = nil; diskResult = nil; aiAudit = nil
+                insights.invalidateCopies()
+                if insights.job != nil { stopInsight() }
                 toastMessage = "已更新自定义保护路径，正在重新扫描安全白名单。"
                 scanClean()
             } catch { bannerError = error.localizedDescription }
@@ -529,6 +542,9 @@ final class AppState: ObservableObject {
                     onProgress: { [weak self] ev in Task { @MainActor in self?.activeProgress = ev } }
                 )
                 switch kind {
+                case "deduplicate":
+                    insights.invalidateCopies()
+                    if selectedPage == .insights && insights.tab == .copies { runInsight() }
                 case "clean": scanClean()
                 case "build-artifacts": scanBuildArtifacts()
                 case "disk-trash": selectedDiskPaths.removeAll(); scanDisk(path: diskPath)

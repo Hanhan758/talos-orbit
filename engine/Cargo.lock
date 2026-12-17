@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "talos-apps"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "hex",
  "jwalk",
@@ -750,7 +750,7 @@ dependencies = [
 
 [[package]]
 name = "talos-cleaner"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "jwalk",
  "rayon",
@@ -764,13 +764,16 @@ dependencies = [
 
 [[package]]
 name = "talos-disk"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
+ "hex",
  "jwalk",
  "libc",
+ "rand",
  "rayon",
  "serde",
  "serde_json",
+ "sha2",
  "talos-protocol",
  "talos-security",
  "tempfile",
@@ -779,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "talos-monitor"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "chrono",
  "libc",
@@ -791,11 +794,14 @@ dependencies = [
 
 [[package]]
 name = "talos-orbit-engine"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
+ "chrono",
+ "hex",
  "libc",
  "serde",
  "serde_json",
+ "sha2",
  "talos-apps",
  "talos-cleaner",
  "talos-disk",
@@ -803,11 +809,12 @@ dependencies = [
  "talos-protocol",
  "talos-runtime",
  "talos-security",
+ "tempfile",
 ]
 
 [[package]]
 name = "talos-protocol"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "chrono",
  "serde",
@@ -816,7 +823,7 @@ dependencies = [
 
 [[package]]
 name = "talos-runtime"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "libc",
  "serde",
@@ -828,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "talos-security"
-version = "2.3.0"
+version = "2.4.0"
 dependencies = [
  "hex",
  "hmac",

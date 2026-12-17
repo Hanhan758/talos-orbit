@@ -1,5 +1,11 @@
 //! TALOS Orbit 单一 Rust 原生引擎入口（NDJSON / 常驻 serve 协议 + 终端 `orbit` CLI 快捷模式）
 
+mod ai_depth;
+mod insights;
+mod growth;
+mod projects;
+mod databases;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -24,7 +30,6 @@ extern "C" fn handle_signal(_: libc::c_int) { GLOBAL_CANCEL.store(true, Ordering
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct UserSettings {
-    #[serde(default)]
     custom_protected_paths: Vec<String>,
 }
 
@@ -45,11 +50,17 @@ fn state_root() -> PathBuf {
 fn settings_path() -> PathBuf {
     state_root().join("user-settings.json")
 }
-fn load_user_settings() -> UserSettings {
-    secure_read(&settings_path())
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<UserSettings>(&raw).ok())
-        .unwrap_or_default()
+fn read_settings(path: &std::path::Path) -> Result<UserSettings, String> {
+    let bytes = match secure_read(path) {
+        Ok(b) => b,
+        Err(talos_security::SecurityError::Io(e)) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => return Ok(UserSettings::default()),
+        Err(_) => return Err("无法安全读取保护设置，已暂停清理和去重。".into()),
+    };
+    let cfg: UserSettings = serde_json::from_slice(&bytes).map_err(|_| "保护设置格式异常，请恢复原设置。")?;
+    if cfg.custom_protected_paths.iter().any(|p| !std::path::Path::new(p).is_absolute()) {
+        return Err("保护路径不是绝对路径，已暂停操作。".into());
+    }
+    Ok(cfg)
 }
 fn save_user_settings(mut cfg: UserSettings) -> Result<UserSettings, String> {
     let root = ensure_private_dir(&state_root()).map_err(|e| e.to_string())?;
@@ -125,7 +136,7 @@ fn main() {
     let cancel = Arc::new(AtomicBool::new(false));
     let needs_signal_bridge = matches!(
         op.as_str(),
-        "serve" | "watch-status" | "disk-scan" | "artifacts-plan" | "clean-plan" | "orphans-plan"
+        "growth-scan" | "ai-depth" | "projects-audit" | "backup-audit" | "duplicates-plan" | "serve" | "watch-status" | "disk-scan" | "artifacts-plan" | "clean-plan" | "orphans-plan"
             | "ai-assets-audit" | "updates-plan" | "execute" | "clean" | "orphans" | "ai-audit"
     );
     if needs_signal_bridge {
@@ -208,7 +219,11 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
     let ok = |v: Value| EngineResponse::success(op, Some(job_id.into()), v);
     let err = |code: &str, msg: String| EngineResponse::failure(op, Some(job_id.into()), code, msg, false);
     let home = home_dir();
-    let cfg = load_user_settings();
+    let cfg = match read_settings(&settings_path()) {
+        Ok(c) => c,
+        Err(_) if matches!(op, "ping" | "status" | "gate-status" | "dev-ports" | "growth-scan" | "projects-audit" | "backup-audit") => UserSettings::default(),
+        Err(e) => return err("PROTECTION_SETTINGS", e),
+    };
 
     match op {
         "ping" => ok(json!({ "engine": "talos-orbit-engine", "version": env!("CARGO_PKG_VERSION"), "arch": std::env::consts::ARCH })),
@@ -222,28 +237,53 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
             }
         }
         "status" => ok(json!(talos_monitor::StatusSampler::new().sample(true))),
+        "growth-scan" => growth::sample(&home, &state_root(), p, cancel)
+            .map(ok).unwrap_or_else(|e| err("GROWTH", e)),
+        "ai-depth" => ok(ai_depth::scan(&home, cancel)),
+        "projects-audit" | "backup-audit" => {
+            let root = match insights::scan_root(p) {
+                Ok(root) => root, Err(e) => return err("INVALID_ROOT", e)
+            };
+            if op == "projects-audit" {
+                ok(projects::scan(&root, cancel))
+            } else {
+                ok(databases::scan(&root, &home, p, cancel))
+            }
+        }
+        "duplicates-plan" => {
+            let root = match insights::scan_root(p) {
+                Ok(root) => root, Err(e) => return err("INVALID_ROOT", e)
+            };
+            let min = p.get("minBytes").and_then(Value::as_u64).unwrap_or(1024 * 1024).max(1);
+            match talos_disk::duplicates::scan_duplicates(&root.to_string_lossy(), min, &cfg.custom_protected_paths, cancel) {
+                Ok(_) if cancel.load(Ordering::Relaxed) => err("CANCELLED", "已取消，未生成操作计划。".into()),
+                Ok(items) => save_plan(op, job_id, PlanKind::Deduplicate, PlanEffect::Deduplicate, items,
+                    vec!["保留每个文件路径，写入时自动分离。仅处理同一 APFS 卷内、内容和属性均已复核的副本。".into()], json!({"root":root})),
+                Err(e) => err("DUPLICATES",e.to_string())
+            }
+        }
         "disk-scan" => {
             let path = p.get("path").and_then(|v| v.as_str()).map(String::from).unwrap_or_else(|| home.to_string_lossy().into_owned());
-            talos_disk::scan_directory(&path, cancel).map(|r| ok(json!(r))).unwrap_or_else(|e| err("DISK_SCAN", e.to_string()))
+            talos_disk::scan_directory_with_protected(&path, &cfg.custom_protected_paths, cancel).map(|r| ok(json!(r))).unwrap_or_else(|e| err("DISK_SCAN", e.to_string()))
         }
         "disk-trash-plan" => {
             let root = p.get("root").and_then(|v| v.as_str()).unwrap_or("");
-            match talos_disk::build_disk_trash_items(root, &str_array(p, "paths")) {
+            match talos_disk::build_disk_trash_items_with_protected(root, &str_array(p, "paths"), &cfg.custom_protected_paths) {
                 Ok(items) => save_plan(op, job_id, PlanKind::DiskTrash, PlanEffect::Trash, items, vec![], json!({ "root": root })),
                 Err(e) => err("DISK_PLAN", e.to_string()),
             }
         }
-        "artifacts-plan" => save_plan(
-            op, job_id, PlanKind::BuildArtifacts, PlanEffect::Trash,
-            talos_disk::artifacts::scan_build_artifacts(&home, &str_array(p, "roots"), cancel),
-            vec!["最近 7 天活跃项目默认不勾选；统一移入废纸篓可恢复。".into()], json!({}),
-        ),
+        "artifacts-plan" => {
+            let items = talos_disk::artifacts::scan_build_artifacts_with_protected(&home, &str_array(p, "roots"), &cfg.custom_protected_paths, cancel);
+            save_plan(op, job_id, PlanKind::BuildArtifacts, PlanEffect::Trash, items,
+                vec!["近 7 天活跃的项目默认不勾选。含受保护文件的目录已锁定。".into()], json!({}))
+        },
         "clean-plan" => save_plan(
             op, job_id, PlanKind::Clean, PlanEffect::Trash,
             talos_cleaner::scan_clean_candidates_with_protected(&home, &cfg.custom_protected_paths, cancel),
             vec!["严格白名单模式：记忆库、对话、配置、大模型权重及用户自定义保护目录受硬保护。".into()], json!({}),
         ),
-        "ai-assets-audit" => ok(json!(talos_cleaner::audit_ai_assets(&home, cancel))),
+        "ai-assets-audit" => ok(json!(talos_cleaner::audit_ai_assets_with_protected(&home, &cfg.custom_protected_paths, cancel))),
         "apps-list" => ok(json!({ "apps": talos_apps::list_installed_apps(&home) })),
         "orphans-plan" => save_plan(
             op, job_id, PlanKind::Orphans, PlanEffect::Trash,
@@ -253,7 +293,7 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
         "dev-tools" => ok(json!({ "tools": talos_apps::list_dev_tools(&home, cancel) })),
         "uninstall-plan" => {
             let paths = str_array(p, "paths");
-            let items = talos_apps::build_uninstall_plan_items(&home, &paths, &talos_apps::list_installed_apps(&home));
+            let items = talos_apps::build_uninstall_plan_items_with_protected(&home, &paths, &talos_apps::list_installed_apps(&home), &cfg.custom_protected_paths);
             save_plan(op, job_id, PlanKind::Uninstall, PlanEffect::Trash, items, vec!["共享数据与运行中应用已自动保护。".into()], json!({}))
         }
         "updates-plan" => {
@@ -280,7 +320,7 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
 }
 
 fn save_plan(op: &str, job_id: &str, kind: PlanKind, effect: PlanEffect, items: Vec<PlanItem>, warnings: Vec<String>, ctx: Value) -> EngineResponse<Value> {
-    let total_bytes = items.iter().map(|i| i.bytes).sum();
+    let total_bytes = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
     match open_sec().and_then(|(store, _, _, _)| store.save_new(kind, effect, items.clone(), ctx).map_err(|e| e.to_string())) {
         Ok(stored) => EngineResponse::success(op, Some(job_id.into()), json!(PlanPayload {
             plan_id: stored.id, kind, effect, expires_in_secs: PLAN_TTL_SECS, items, total_bytes, warnings,
@@ -306,13 +346,23 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
         match map.get(id) { Some(it) => targets.push(it.clone()), None => { let _ = lease.release(); return err("UNKNOWN_ITEM_ID", format!("确认项 {id} 不在原计划内。")); } }
     }
 
+    if targets.iter().any(|it| it.protected) {
+        let _ = lease.release();
+        return err("PROTECTED", "所选项目含受保护的数据，请重新扫描。".into());
+    }
+    // 防止旧计划或交叉选中父子目录造成重复执行。
+    let paths: HashSet<_> = targets.iter().filter_map(|it| it.path.as_deref().map(std::path::Path::new)).collect();
+    if targets.iter().filter(|it| it.path.is_some()).count() != paths.len() ||
+        paths.iter().any(|path| path.ancestors().skip(1).any(|a| paths.contains(a))) {
+        let _ = lease.release();
+        return err("OVERLAP", "所选路径重叠，请重新扫描并只选一个层级。".into());
+    }
     plan.state = PlanState::Running;
     if let Err(e) = store.write_plan(&plan) { let _ = lease.release(); return err("PLAN_CLAIM", e.to_string()); }
     let mut journal = match ExecutionJournal::create(&journals_dir, key, plan_id, &selected_ids, job_id) {
         Ok(j) => j, Err(e) => { let _ = lease.release(); return err("JOURNAL_INIT", e.to_string()); }
     };
 
-    let cfg = load_user_settings();
     let sandbox_trash = env_or_legacy("TALOS_ORBIT_SANDBOX_TRASH", "TALOS_CARE_SANDBOX_TRASH").ok().map(PathBuf::from);
     let (total, mut seq, mut results, mut was_cancelled) = (targets.len() as u64, 0u64, Vec::with_capacity(targets.len()), false);
 
@@ -331,14 +381,32 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
             results.push(ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status: ItemStatus::Failed, bytes: 0, message: e.to_string() });
             break;
         }
-        let res = match plan.kind {
+        let settings = read_settings(&settings_path());
+        let skip = |message:String| ExecutionItemResult { id:item.id.clone(), title:item.title.clone(), status:ItemStatus::Skipped, bytes:0, message };
+        let mut res = match settings {
+            Err(e) => skip(e),
+            Ok(cfg) => match plan.kind {
+            PlanKind::BuildArtifacts if !talos_disk::artifacts::revalidate(item, &home_dir(), &cfg.custom_protected_paths, cancel) => skip("目录内容、源码或保护规则已变化，请重新扫描。".into()),
+            PlanKind::Deduplicate => talos_disk::duplicates::execute_duplicate(item, &cfg.custom_protected_paths),
             PlanKind::Clean | PlanKind::DiskTrash | PlanKind::BuildArtifacts | PlanKind::Orphans => {
                 talos_cleaner::execute_clean_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths)
             }
             PlanKind::Uninstall => talos_apps::execute_uninstall_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths),
             PlanKind::AppUpdate => talos_apps::execute_update_item(item, cancel),
             PlanKind::StartupEnable | PlanKind::StartupDisable => talos_apps::execute_startup_item(item, cancel),
+            }
         };
+        if plan.effect == PlanEffect::Trash && res.status == ItemStatus::Success {
+            if let Some(ref path) = item.path {
+                if std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+                    res.message.push_str(" 已复核原路径。");
+                } else {
+                    res.status = ItemStatus::Partial;
+                    res.bytes = 0;
+                    res.message = "未能验证原路径已经移出，请在 Finder 中复核。".into();
+                }
+            }
+        }
         let _ = journal.result(&res);
         results.push(res);
         emit_progress(job_id, &mut seq, (idx + 1) as u64, total, Some(item.title.clone()));
@@ -385,6 +453,7 @@ fn print_cli_help() {
           clean [--dry-run]    扫描可安全释放的 AI / 开发者 / 系统缓存（默认只读预览）\n  \
           orphans [--dry-run]  扫描已卸载应用的孤立残留（默认只读预览）\n  \
           ai-audit             AI 资产体检（受保护模型权重/记忆库 vs 可清理缓存）\n  \
+          growth-scan / ai-depth / projects-audit / backup-audit / duplicates-plan  存储体检（JSON）\n  \
           ports                探测本地开发 / Agent / MCP 监听端口\n  \
           tools                并行探测 15 项编程工具版本与管理来源\n\n\
         全局选项:\n  \
@@ -392,14 +461,14 @@ fn print_cli_help() {
           --human              以人类可读表格输出\n  \
           -v, --version        查看版本号\n  \
           -h, --help           显示此帮助\n\n\
-        安全声明：所有 CLI 扫描默认只读；正式清理请通过 TALOS Orbit 图形界面确认签名计划，统一移入系统废纸篓可恢复。",
+        安全声明：所有 CLI 扫描默认只读；正式清理请通过 TALOS Orbit 图形界面确认签名计划，清理移入废纸篓，去重使用 APFS 独立克隆。",
         env!("CARGO_PKG_VERSION")
     );
 }
 
 fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool {
     let home = home_dir();
-    let cfg = load_user_settings();
+    let cfg = match read_settings(&settings_path()) { Ok(c)=>c,Err(e)=>{eprintln!("{e}");return true} };
     match op {
         "status" => {
             let s = talos_monitor::StatusSampler::new().sample(true);
@@ -441,7 +510,7 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
             true
         }
         "ai-audit" | "ai-assets-audit" => {
-            let report = talos_cleaner::audit_ai_assets(&home, cancel);
+            let report = talos_cleaner::audit_ai_assets_with_protected(&home, &cfg.custom_protected_paths, cancel);
             println!("TALOS Orbit AI 资产体检报告");
             println!("  永久受保护资产 : {}", fmt_bytes(report.protected_bytes));
             println!("  可安全清理缓存 : {}", fmt_bytes(report.cleanable_bytes));
@@ -470,5 +539,20 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use super::*;
+    #[test]
+    fn damaged_settings_do_not_disable_protection() {
+        let dir=tempfile::tempdir().unwrap();
+        let p=dir.path().join("private/settings.json");
+        assert!(read_settings(&p).unwrap().custom_protected_paths.is_empty());
+        secure_write(&p, b"{}").unwrap();
+        assert!(read_settings(&p).is_err());
+        secure_write(&p, br#"{"customProtectedPaths":["/example"]}"#).unwrap();
+        assert_eq!(read_settings(&p).unwrap().custom_protected_paths,["/example"]);
     }
 }

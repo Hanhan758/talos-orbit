@@ -27,6 +27,7 @@ struct DiskView: View {
     @ViewBuilder
     private func artifacts(_ t: TalosTheme) -> some View {
         OrbitPageHeader(title: DiskSubMode.artifacts.title, subtitle: "最近 7 天活跃的项目默认不勾选。", theme: t) {
+            Button("项目状态") { state.openInsight(.projects) }
             if state.artifactsPlan == nil && !state.isScanningArtifacts {
                 Button("扫描构建产物") { state.scanBuildArtifacts() }.buttonStyle(OrbitPrimaryButton(theme: t))
                     .disabled(state.isExecutingMutation)
@@ -47,6 +48,7 @@ struct DiskView: View {
     private func disk(_ t: TalosTheme) -> some View {
         let subtitle = state.diskResult.map { "已统计 \($0.totalFiles) 个文件 · 点按目录或对应扇区进入下一级" }
         OrbitPageHeader(title: DiskSubMode.sunburst.title, subtitle: subtitle ?? "选择目录，按实际占用查看文件和文件夹。", theme: t) {
+            Button("查重") { state.openInsight(.copies, path: state.diskPath) }
             Button { state.chooseDiskDirectory() } label: {
                 Label("选择目录", systemImage: "folder")
             }
@@ -145,6 +147,16 @@ struct DiskView: View {
     private func diskContents(_ result: DiskScanResult, _ t: TalosTheme) -> some View {
         let chosen = result.entries.filter { !$0.protected && state.selectedDiskPaths.contains($0.path) }
         let slices = buildSlices(result, t)
+        if let exclusive = result.totalExclusiveBytes, let shared = result.totalSharedBytes {
+            HStack(spacing: 16) {
+                Label("独占 " + formatBytes(exclusive), systemImage: "internaldrive")
+                Label("涉及共享 " + formatBytes(shared), systemImage: "square.on.square")
+                if let unknown = result.totalUnknownBytes, unknown > 0 { Text("未判定 " + formatBytes(unknown)) }
+                Spacer()
+                Text("共享部分不能逐项相加").foregroundStyle(t.textTertiary)
+            }.font(.callout).monospacedDigit().foregroundStyle(t.textSecondary)
+             .padding(.horizontal, 18).padding(.top, 10).help(result.accountingNote)
+        }
         GeometryReader { geo in
             HStack(spacing: 0) {
                 SunburstWheelView(
@@ -177,7 +189,7 @@ struct DiskView: View {
         }
         if !chosen.isEmpty {
             Divider()
-            StorageSelectionBar(count: chosen.count, bytes: chosen.reduce(0) { $0 + $1.bytes },
+            StorageSelectionBar(count: chosen.count, bytes: chosen.reduce(0) { $0 + ($1.exclusiveBytes ?? 0) },
                                 readOnly: readOnly, theme: t, onClear: { state.selectedDiskPaths.removeAll() },
                                 onConfirm: state.prepareDiskTrashConfirm)
         }
@@ -226,6 +238,7 @@ struct DiskView: View {
             .foregroundStyle(t.textPrimary)
             VStack(alignment: .trailing, spacing: 4) {
                 Text(formatBytes(entry.bytes)).fontWeight(.semibold).foregroundStyle(t.textPrimary)
+                    .help("逻辑 " + formatBytes(entry.logicalBytes ?? entry.bytes) + " · 独占 " + formatBytes(entry.exclusiveBytes ?? 0) + " · 涉及共享 " + formatBytes(entry.sharedBytes ?? 0))
                 Text(entry.bytes > 0 && entry.percentOfParent == 0 ? "<0.1%" : String(format: "%.1f%%", entry.percentOfParent))
                     .font(.system(size: 12)).foregroundStyle(t.textSecondary)
             }

@@ -25,7 +25,7 @@ final class EngineClient: @unchecked Sendable {
     private var serveOut: FileHandle?
     private var serveBuf = Data()
 
-    private static let isolatedOps: Set<String> = ["disk-scan", "updates-plan", "execute"]
+    private static let isolatedOps: Set<String> = ["disk-scan", "updates-plan", "execute", "projects-audit", "growth-scan", "ai-depth", "backup-audit", "duplicates-plan", "artifacts-plan", "clean-plan"]
 
     static let cachedEngineBinary: URL? = {
         let fm = FileManager.default

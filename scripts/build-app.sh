@@ -5,23 +5,29 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="${1:-${TMPDIR:-/tmp}/talos-orbit-dist}"
 APP_BUNDLE="${OUT_DIR}/TALOS Orbit.app"
 
+CARGO_OUT="${CARGO_TARGET_DIR:-${ROOT_DIR}/engine/target}"
+SWIFT_OUT="${ORBIT_SWIFT_BUILD_DIR:-${ROOT_DIR}/app/.build}"
+
 echo "==> 1. 构建 Rust 单二进制引擎 (release)"
 (cd "${ROOT_DIR}/engine" && cargo build --release --locked)
 
 echo "==> 2. 构建 SwiftUI 壳与 TalosAskpass (release)"
 # 发布包不保留指向构建机的 Swift 调试路径。
-(cd "${ROOT_DIR}/app" && swift build -c release -debug-info-format none \
+(cd "${ROOT_DIR}/app" && swift build --scratch-path "${SWIFT_OUT}" -c release -debug-info-format none \
     -Xswiftc -file-prefix-map -Xswiftc "$(pwd -P)=Orbit")
 
 echo "==> 3. 组装 macOS .app 包 -> ${APP_BUNDLE}"
-rm -rf "${APP_BUNDLE}"
+if [[ -e "${APP_BUNDLE}" ]]; then
+    echo "构建输出目录已存在，请指定新的输出路径。" >&2
+    exit 1
+fi
 mkdir -p "${APP_BUNDLE}/Contents/MacOS"
 mkdir -p "${APP_BUNDLE}/Contents/Resources/Tools"
 
 cp "${ROOT_DIR}/app/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
-cp "${ROOT_DIR}/app/.build/release/TalosOrbit" "${APP_BUNDLE}/Contents/MacOS/TalosOrbit"
-cp "${ROOT_DIR}/engine/target/release/talos-orbit-engine" "${APP_BUNDLE}/Contents/Resources/Tools/talos-orbit-engine"
-cp "${ROOT_DIR}/app/.build/release/TalosAskpass" "${APP_BUNDLE}/Contents/Resources/Tools/askpass"
+cp "${SWIFT_OUT}/release/TalosOrbit" "${APP_BUNDLE}/Contents/MacOS/TalosOrbit"
+cp "${CARGO_OUT}/release/talos-orbit-engine" "${APP_BUNDLE}/Contents/Resources/Tools/talos-orbit-engine"
+cp "${SWIFT_OUT}/release/TalosAskpass" "${APP_BUNDLE}/Contents/Resources/Tools/askpass"
 chmod +x "${APP_BUNDLE}/Contents/MacOS/TalosOrbit" \
          "${APP_BUNDLE}/Contents/Resources/Tools/talos-orbit-engine" \
          "${APP_BUNDLE}/Contents/Resources/Tools/askpass"

@@ -15,6 +15,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use talos_protocol::{ExecutionItemResult, ItemStatus, PlanItem};
 use talos_security::fs_guard::{capture_snapshot, current_uid, verify_snapshot};
 use talos_security::supervisor::{run_supervised, SupervisedOutput};
+use talos_security::protection;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +111,10 @@ fn inspect_app_bundle(path: &Path, running_exes: &HashSet<String>) -> Option<Ins
 }
 
 pub fn build_uninstall_plan_items(home_root: &Path, app_paths: &[String], all_apps: &[InstalledApp]) -> Vec<PlanItem> {
+    build_uninstall_plan_items_with_protected(home_root, app_paths, all_apps, &[])
+}
+
+pub fn build_uninstall_plan_items_with_protected(home_root: &Path, app_paths: &[String], all_apps: &[InstalledApp], custom: &[String]) -> Vec<PlanItem> {
     let running_exes = running_executable_paths();
     let other_bundles: HashSet<String> = all_apps.iter().filter(|a| !app_paths.contains(&a.path)).map(|a| a.bundle_id.to_lowercase()).collect();
     let search_dirs = [
@@ -122,6 +127,7 @@ pub fn build_uninstall_plan_items(home_root: &Path, app_paths: &[String], all_ap
 
     for raw in app_paths {
         let app_path = PathBuf::from(raw);
+        if !all_apps.iter().any(|a| a.path == *raw) { continue; }
         let Some(info) = inspect_app_bundle(&app_path, &running_exes) else { continue };
         if seen.insert(app_path.clone()) {
             items.push(PlanItem {
@@ -160,6 +166,15 @@ pub fn build_uninstall_plan_items(home_root: &Path, app_paths: &[String], all_ap
             }
         }
     }
+    for item in items.iter_mut().filter(|i| !i.protected) {
+        let Some(p) = item.path.as_deref() else { continue; };
+        let bundle = item.metadata["role"] == "app_bundle";
+        if let Some(why) = protection::uninstall_reason(Path::new(p), home_root, custom, bundle) {
+            item.protected = true;
+            item.selected_by_default = false;
+            item.reason = Some(why);
+        }
+    }
     items
 }
 
@@ -179,16 +194,9 @@ pub fn execute_uninstall_item_with_protected(
     if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return mk(ItemStatus::Skipped, 0, "目标为符号链接，已拒绝删除。".into());
     }
-    let canon_lower = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().trim_end_matches('/').to_lowercase();
-    let raw_lower = raw.trim_end_matches('/').to_lowercase();
-    if custom_protected.iter().any(|cp| {
-        let t = cp.trim().trim_end_matches('/');
-        if t.is_empty() { return false; }
-        let tl = t.to_lowercase();
-        let tc = fs::canonicalize(t).unwrap_or_else(|_| PathBuf::from(t)).to_string_lossy().trim_end_matches('/').to_lowercase();
-        raw_lower == tl || raw_lower.starts_with(&format!("{tl}/")) || canon_lower == tc || canon_lower.starts_with(&format!("{tc}/"))
-    }) {
-        return mk(ItemStatus::Skipped, 0, "命中用户自定义保护目录，已拒绝删除。".into());
+    let app_bundle = item.metadata["role"] == "app_bundle";
+    if let Some(why) = protection::uninstall_reason(path, &protection::current_home(), custom_protected, app_bundle) {
+        return mk(ItemStatus::Skipped, 0, why);
     }
     if item.metadata.get("role").and_then(|v| v.as_str()) == Some("app_bundle") && running_executable_paths().iter().any(|e| e.starts_with(raw)) {
         return mk(ItemStatus::Skipped, 0, "应用正在运行中，已保护跳过。".into());
@@ -196,6 +204,9 @@ pub fn execute_uninstall_item_with_protected(
     let Some(ref snap) = item.snapshot else {
         return mk(ItemStatus::Skipped, 0, "缺少文件快照校验信息，已拒绝删除。".into());
     };
+    if snap.path != *raw {
+        return mk(ItemStatus::Skipped, 0, "目标路径与计划快照不符。".into());
+    }
     match verify_snapshot(snap) {
         Ok(true) => {}
         Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
@@ -532,17 +543,7 @@ pub fn scan_orphan_remnants(home_root: &Path, custom_protected: &[String], cance
             if !looks_like_bundle_id(normalized) { continue; }
             if safe_prefixes.iter().any(|pref| normalized.starts_with(pref)) { continue; }
             if sensitive_words.iter().any(|w| normalized.contains(w)) { continue; }
-            let path_lower = p.to_string_lossy().trim_end_matches('/').to_lowercase();
-            let canon_lower = fs::canonicalize(&p).unwrap_or_else(|_| p.clone()).to_string_lossy().trim_end_matches('/').to_lowercase();
-            if custom_protected.iter().any(|cp| {
-                let t = cp.trim().trim_end_matches('/');
-                if t.is_empty() { return false; }
-                let tl = t.to_lowercase();
-                let tc = fs::canonicalize(t).unwrap_or_else(|_| PathBuf::from(t)).to_string_lossy().trim_end_matches('/').to_lowercase();
-                path_lower == tl || path_lower.starts_with(&format!("{tl}/")) || canon_lower == tc || canon_lower.starts_with(&format!("{tc}/"))
-            }) {
-                continue;
-            }
+            if protection::reason(&p, home_root, custom_protected).is_some() { continue; }
 
             // 与已安装应用精确匹配或归属同一应用前缀（如 helper / shipit）则跳过
             let belongs_to_installed = installed_bundles.iter().any(|b| {
@@ -560,11 +561,7 @@ pub fn scan_orphan_remnants(home_root: &Path, custom_protected: &[String], cance
         .into_par_iter()
         .filter_map(|(p, name, label)| {
             if cancelled.load(std::sync::atomic::Ordering::Relaxed) { return None; }
-            let bytes = if p.is_dir() {
-                accurate_dir_size(&p)
-            } else {
-                fs::symlink_metadata(&p).map(|m| m.blocks().saturating_mul(512).max(m.len())).unwrap_or(0)
-            };
+            let bytes = protection::cleanable_bytes(&p, home_root, custom_protected, cancelled).ok()?;
             if bytes == 0 { return None; }
             let snap = capture_snapshot(&p).ok()?;
             Some(PlanItem {
@@ -668,5 +665,27 @@ mod tests {
             snapshot: None, metadata: json!({ "label": "../evil", "enable": false }),
         };
         assert_eq!(execute_startup_item(&bad_startup2, &cancel).status, ItemStatus::Skipped);
+    }
+
+    #[test]
+    fn uninstall_rechecks_nested_and_custom_protections() {
+        let home = tempdir().unwrap();
+        let bundle = home.path().join("Applications/Sample.app");
+        let contents = bundle.join("Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(contents.join("Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.localtest.sample</string></dict></plist>"#).unwrap();
+        let app = inspect_app_bundle(&bundle, &HashSet::new()).unwrap();
+        let paths = [app.path.clone()];
+        let apps = [app];
+        let custom = [contents.to_string_lossy().into_owned()];
+        let protected = build_uninstall_plan_items_with_protected(home.path(), &paths, &apps, &custom);
+        assert!(protected[0].protected && !protected[0].selected_by_default);
+        let plan = build_uninstall_plan_items(home.path(), &paths, &apps);
+        assert!(!plan[0].protected);
+        let trash = tempdir().unwrap();
+        assert_eq!(execute_uninstall_item_with_protected(&plan[0], Some(trash.path()), &custom).status, ItemStatus::Skipped);
+        fs::write(contents.join("state.sqlite-wal"), b"fixture").unwrap();
+        assert_eq!(execute_uninstall_item(&plan[0], Some(trash.path())).status, ItemStatus::Skipped);
+        assert!(contents.exists());
     }
 }

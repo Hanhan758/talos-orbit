@@ -10,6 +10,7 @@ struct CleanView: View {
         VStack(alignment: .leading, spacing: 16) {
             if state.selectedPage == .ai {
                 OrbitPageHeader(title: SidebarPage.ai.title, subtitle: "区分需要保留的模型、对话记录和可重建缓存。", theme: t) {
+                    Button("分析会话与快照") { state.openInsight(.ai) }
                     Button { state.auditAiAssets() } label: { Label("重新体检", systemImage: "arrow.clockwise") }
                         .disabled(state.isAuditingAi)
                 }

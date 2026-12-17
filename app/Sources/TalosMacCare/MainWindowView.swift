@@ -51,6 +51,7 @@ struct MainWindowView: View {
                 Group {
                     switch state.selectedPage {
                     case .cockpit: OverviewView(state: state)
+                    case .insights: InsightsView(state: state)
                     case .monitor: MonitorView(state: state)
                     case .clean, .ai: CleanView(state: state)
                     case .disk: DiskView(state: state)
@@ -190,6 +191,7 @@ private struct OrbitSidebar: View {
                 Section("储存空间") {
                     row(.clean)
                     row(.disk(.sunburst))
+                    row(.insights)
                     row(.ai)
                     row(.disk(.artifacts))
                 }
@@ -229,7 +231,7 @@ private struct PageFinder: View {
     @Binding var visible: Bool
     @State private var text = ""
     @FocusState private var focused: Bool
-    private let pages: [SidebarPage] = [.cockpit, .monitor, .clean, .disk(.sunburst), .ai, .disk(.artifacts)]
+    private let pages: [SidebarPage] = [.cockpit, .monitor, .clean, .disk(.sunburst), .insights, .ai, .disk(.artifacts)]
         + AppsSubTab.allCases.map(SidebarPage.apps) + [.settings]
 
     private var results: [SidebarPage] {
@@ -504,6 +506,7 @@ private struct PlanConfirmationSheet: View {
 
     private var action: String {
         switch plan.effect {
+        case "deduplicate": "无损去重"
         case "trash": "移入废纸篓"
         case "update": "开始更新"
         case "enable-startup": "启用启动项"
@@ -539,6 +542,9 @@ private struct PlanConfirmationSheet: View {
                             }
                             if item.requiresAdmin { Label("需要授权", systemImage: "lock") }
                             if item.bytes > 0 { Text(formatBytes(item.bytes)).monospacedDigit() }
+                        }
+                        if plan.kind == "deduplicate", let source = item.metadata?.sourcePath {
+                            Text("保留来源  " + displayPath(source)).font(.callout).foregroundStyle(theme.textSecondary).textSelection(.enabled)
                         }
                         if let path = item.path {
                             Text(displayPath(path)).font(.system(size: 13)).foregroundStyle(theme.textSecondary)
