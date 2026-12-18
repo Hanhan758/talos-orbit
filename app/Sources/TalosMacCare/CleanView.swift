@@ -8,18 +8,7 @@ struct CleanView: View {
     var body: some View {
         let t = state.theme
         VStack(alignment: .leading, spacing: 16) {
-            if state.selectedPage == .ai {
-                if state.isAuditingAi {
-                    StoragePlaceholder(title: "正在统计 AI 资产占用…", scanning: true, theme: t)
-                } else if let report = state.aiAudit {
-                    AssetReportView(report: report, theme: t) {
-                        filter = .agent
-                        state.selectedPage = .clean
-                    }
-                } else {
-                    StoragePlaceholder(title: "未获得体检结果，请重新体检", theme: t)
-                }
-            } else if state.isScanningClean {
+            if state.isScanningClean {
                 StoragePlaceholder(title: "正在扫描缓存与日志…", scanning: true, theme: t)
             } else if let plan = state.cleanPlan {
                 StoragePlanView(plan: plan, selection: $state.selectedCleanIds, filter: $filter, theme: t,
@@ -34,22 +23,7 @@ struct CleanView: View {
                 StoragePlaceholder(title: "点击「扫描缓存」查看可清理的项目", theme: t)
             }
         }
-        .padding(state.selectedPage == .ai ? 20 : state.cleanPlan == nil ? 24 : 0)
-        .toolbar {
-            if state.selectedPage == .ai {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Button { state.openInsight(.ai) } label: { Label("AI 深查", systemImage: "sparkles") }
-                        .help("分析会话与快照")
-                    Button { state.auditAiAssets() } label: { Label("重新体检", systemImage: "arrow.clockwise") }
-                        .disabled(state.isAuditingAi).help("重新体检")
-                }
-            }
-        }
-        .onChange(of: state.selectedPage, initial: true) { _, page in
-            guard page == .ai else { return }
-            filter = .all
-            if state.aiAudit == nil && !state.isAuditingAi { state.auditAiAssets() }
-        }
+        .padding(state.cleanPlan == nil ? 24 : 0)
     }
 }
 
@@ -101,6 +75,7 @@ struct StoragePlanView: View {
         nonmutating set { inspectorOverride = newValue }
     }
     @State private var inspectedID: String?
+    @State private var inspectedCleanItem: PlanItem?
     @State private var scope: Scope = .all
     private var isArtifacts: Bool { plan.kind == "build-artifacts" }
 
@@ -125,6 +100,7 @@ struct StoragePlanView: View {
         // 核对始终基于完整清单。分类、表格高亮、气泡数量上限都不会改变勾选。
         let visible = bubbles ? Array(filtered.prefix(InteractiveBubbleMapView.limit)) : filtered
         let selected = plan.items.filter { !$0.protected && selection.contains($0.id) }
+        let selectedBytes = selected.reduce(UInt64(0)) { $0 + $1.bytes }
         let hidden = selected.count - visible.lazy.filter { !$0.protected && selection.contains($0.id) }.count
         if isArtifacts && !plan.items.isEmpty {
             ArtifactSummary(totals: ArtifactTotals(plan: plan, identities: identities), theme: theme,
@@ -138,57 +114,117 @@ struct StoragePlanView: View {
             }
         }
         GeometryReader { proxy in
-            HStack(spacing: 0) {
-                VStack(spacing: 0) {
-                    filters(source: source, sourceCount: sourceCount)
-                    if visible.isEmpty {
-                        StoragePlaceholder(title: emptyLabel, theme: theme)
-                    } else if bubbles {
-                        InteractiveBubbleMapView(nodes: visible.map(bubble), onTap: { node in
-                            guard !node.protected && !readOnly else { return }
-                            if !selection.insert(node.id).inserted { selection.remove(node.id) }
-                        }, theme: theme)
-                        .disabled(readOnly).padding(12)
-                    } else if isArtifacts {
-                        ArtifactTable(items: visible, identities: identities, inspectedID: $inspectedID,
-                                      selection: $selection, readOnly: readOnly, theme: theme) { id in
-                            if showInspector && inspectedID == id {
-                                showInspector = false
-                            } else {
-                                inspectedID = id
-                                showInspector = true
+            if isArtifacts {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        filters(source: source, sourceCount: sourceCount)
+                        if visible.isEmpty {
+                            StoragePlaceholder(title: emptyLabel, theme: theme)
+                        } else if bubbles {
+                            InteractiveBubbleMapView(nodes: visible.map(bubble), onTap: { node in
+                                guard !node.protected && !readOnly else { return }
+                                if !selection.insert(node.id).inserted { selection.remove(node.id) }
+                            }, theme: theme)
+                            .disabled(readOnly).padding(12)
+                        } else {
+                            ArtifactTable(items: visible, identities: identities, inspectedID: $inspectedID,
+                                          selection: $selection, readOnly: readOnly, theme: theme) { id in
+                                if showInspector && inspectedID == id {
+                                    showInspector = false
+                                } else {
+                                    inspectedID = id
+                                    showInspector = true
+                                }
                             }
                         }
-                    } else {
-                        CleanupTable(items: visible, inspectedID: $inspectedID, selection: $selection,
-                                     readOnly: readOnly, theme: theme)
+                        if !plan.items.isEmpty {
+                            footer(selected: selected, hidden: hidden, limited: visible.count < filtered.count)
+                        }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if showInspector && !bubbles && !visible.isEmpty {
+                        Divider()
+                        if let item = visible.first(where: { $0.id == inspectedID }) ?? visible.first {
+                            CleanupInspector(item: item, selection: $selection, readOnly: readOnly, theme: theme, artifact: identities[item.id])
+                                .frame(width: min(252, max(210, proxy.size.width * 0.28)))
+                        }
+                    }
+                }
+            } else {
+                ZStack(alignment: .bottom) {
+                    VStack(spacing: 0) {
+                        filters(source: source, sourceCount: sourceCount)
+                        Divider()
+                        if visible.isEmpty {
+                            StoragePlaceholder(title: emptyLabel, theme: theme)
+                        } else if bubbles {
+                            InteractiveBubbleMapView(nodes: visible.map(bubble), onTap: { node in
+                                guard !node.protected && !readOnly else { return }
+                                if !selection.insert(node.id).inserted { selection.remove(node.id) }
+                            }, theme: theme)
+                            .disabled(readOnly).padding(12)
+                        } else {
+                            CleanBentoGridView(
+                                items: visible,
+                                selection: $selection,
+                                readOnly: readOnly,
+                                isDark: theme.isDark,
+                                width: proxy.size.width,
+                                theme: theme
+                            ) { item in
+                                inspectedCleanItem = item
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
                     if !plan.items.isEmpty {
-                        footer(selected: selected, hidden: hidden, limited: visible.count < filtered.count)
+                        OrbitFloatingOrbButton(
+                            title: "清理",
+                            bytes: selectedBytes,
+                            count: selected.count,
+                            isDark: theme.isDark,
+                            isExecuting: readOnly && scanningDisabled,
+                            disabled: selected.isEmpty || readOnly,
+                            theme: theme,
+                            action: onConfirm
+                        )
+                        .padding(.bottom, OrbitSpace.s20)
+                        .help(selected.isEmpty ? "请先勾选要清理的缓存磁贴" : "核对所选 \(selected.count) 项并移入废纸篓")
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showInspector && !bubbles && !visible.isEmpty {
-                    Divider()
-                    if let item = visible.first(where: { $0.id == inspectedID }) ?? visible.first {
-                        CleanupInspector(item: item, selection: $selection, readOnly: readOnly, theme: theme, artifact: identities[item.id])
-                            .frame(width: min(252, max(210, proxy.size.width * 0.28)))
-                    }
-                }
+            }
+        }
+        .sheet(item: $inspectedCleanItem) { item in
+            CleanItemDetailSheet(
+                item: item,
+                selection: $selection,
+                readOnly: readOnly,
+                isDark: theme.isDark,
+                theme: theme
+            ) {
+                inspectedCleanItem = nil
             }
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button(action: onScan) { Label("重新扫描", systemImage: "arrow.clockwise") }
                     .help("重新扫描").disabled(scanningDisabled)
-                Button { bubbles.toggle() } label: {
-                    Label(bubbles ? "显示列表" : "显示气泡", systemImage: bubbles ? "list.bullet" : "bubbles.and.sparkles")
-                }.help(bubbles ? "显示列表" : "显示气泡")
-                Button {
-                    if bubbles { bubbles = false; showInspector = true } else { showInspector.toggle() }
-                } label: {
-                    Label(showInspector && !bubbles ? "隐藏检查器" : "显示检查器", systemImage: "sidebar.right")
-                }.help(showInspector && !bubbles ? "隐藏检查器" : "显示检查器")
+                if isArtifacts {
+                    Button { bubbles.toggle() } label: {
+                        Label(bubbles ? "显示列表" : "显示气泡", systemImage: bubbles ? "list.bullet" : "bubbles.and.sparkles")
+                    }.help(bubbles ? "显示列表" : "显示气泡")
+                    Button {
+                        if bubbles { bubbles = false; showInspector = true } else { showInspector.toggle() }
+                    } label: {
+                        Label(showInspector && !bubbles ? "隐藏检查器" : "显示检查器", systemImage: "sidebar.right")
+                    }.help(showInspector && !bubbles ? "隐藏检查器" : "显示检查器")
+                } else {
+                    Button { bubbles.toggle() } label: {
+                        Label(bubbles ? "显示磁贴" : "显示气泡", systemImage: bubbles ? "square.grid.2x2" : "bubbles.and.sparkles")
+                    }.help(bubbles ? "切换磁贴视图" : "切换气泡视图")
+                }
             }
         }
     }

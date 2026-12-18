@@ -45,6 +45,8 @@ struct OverviewView: View {
                         }.frame(maxWidth: .infinity, minHeight: 230)
                     }
                     Divider()
+                    OverviewAiHealthCard(state: state, store: state.aiEcosystem)
+                    Divider()
                     activity(compact: compact)
                     Divider()
                     footer

@@ -8,6 +8,7 @@ struct InsightsView: View {
     @State private var mediaPath: String?
     @State private var group: ReviewGroup?
     @State private var expandedCopies = Set<String>()
+    @State private var growthMatrixMode = true
     private var t: TalosTheme { state.theme }
     private var model: InsightState { state.insights }
     private var tab: InsightTab { model.tab }
@@ -188,23 +189,34 @@ struct InsightsView: View {
         HStack(spacing: 8) {
             if tab == .growth {
                 Text("\(rows.count) 个位置").font(.callout).foregroundStyle(t.textSecondary)
+                Picker("视图", selection: $growthMatrixMode) {
+                    Text("热力块").tag(true)
+                    Text("列表").tag(false)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 116)
             } else if !report.items.isEmpty {
                 ReviewGroupPicker(items: report.items, theme: t, filter: $group)
             }
             Spacer(minLength: 4)
             searchField
         }.padding(.horizontal, 4)
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                if rows.isEmpty {
-                    Text(report.items.isEmpty ? "没有发现可显示的项目" : "没有匹配项").foregroundStyle(t.textSecondary).padding(24)
-                }
-                ForEach(Array(rows.enumerated()), id: \.element.path) { index, row in
-                    if index > 0 { Divider().padding(.leading, 56) }
-                    ReportLine(row: row, tab: tab, theme: t)
-                }
-            }.padding(6)
-        }.talosCard(t, padding: 0)
+        if tab == .growth && growthMatrixMode {
+            GrowthTreemapView(rows: rows, theme: t)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if rows.isEmpty {
+                        Text(report.items.isEmpty ? "没有发现可显示的项目" : "没有匹配项").foregroundStyle(t.textSecondary).padding(24)
+                    }
+                    ForEach(Array(rows.enumerated()), id: \.element.path) { index, row in
+                        if index > 0 { Divider().padding(.leading, 56) }
+                        ReportLine(row: row, tab: tab, theme: t)
+                    }
+                }.padding(6)
+            }.talosCard(t, padding: 0)
+        }
     }
 
     private func matches(_ parts: [String]) -> Bool {

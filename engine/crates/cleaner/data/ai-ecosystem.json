@@ -1,0 +1,886 @@
+[
+  {
+    "appId": "doubao",
+    "displayName": "豆包桌面端",
+    "vendor": "字节跳动",
+    "category": "vendorDesktop",
+    "iconSymbol": "bubble.left.and.text.bubble.right",
+    "knownSupportDirs": ["doubao", "豆包"],
+    "rules": [
+      { "ruleId": "ai-doubao-cache", "relPath": "Library/Application Support/Doubao/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "豆包界面加速缓存", "plainHint": "网页与界面临时缓存，清理后重开自动恢复，不影响聊天记录。" },
+      { "ruleId": "ai-doubao-codecache", "relPath": "Library/Application Support/Doubao/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "豆包脚本编译缓存", "plainHint": "界面脚本缓存，可放心清理，不触碰登录态。" },
+      { "ruleId": "ai-doubao-gpu", "relPath": "Library/Application Support/Doubao/GPUCache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "豆包图形渲染缓存", "plainHint": "图形加速临时文件，删后自动重建。" },
+      { "ruleId": "ai-doubao-logs", "relPath": "Library/Application Support/Doubao/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "豆包运行日志", "plainHint": "历史诊断日志，清理不影响任何对话。" },
+      { "ruleId": "ai-doubao-cn-cache", "relPath": "Library/Application Support/豆包/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "豆包界面加速缓存", "plainHint": "网页与界面临时缓存，清理后重开自动恢复，不影响聊天记录。" }
+    ]
+  },
+  {
+    "appId": "chatgpt",
+    "displayName": "ChatGPT 桌面端",
+    "vendor": "OpenAI",
+    "category": "vendorDesktop",
+    "iconSymbol": "sparkles",
+    "knownSupportDirs": ["com.openai.chat", "chatgpt"],
+    "rules": [
+      { "ruleId": "ai-chatgpt-cache", "relPath": "Library/Caches/com.openai.chat", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "ChatGPT 网络与界面缓存", "plainHint": "客户端临时缓存，删后自动重建，不影响云端与本地会话。" },
+      { "ruleId": "ai-chatgpt-logs", "relPath": "Library/Logs/com.openai.chat", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "ChatGPT 运行日志", "plainHint": "客户端诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "claude-desktop",
+    "displayName": "Claude 桌面端",
+    "vendor": "Anthropic",
+    "category": "vendorDesktop",
+    "iconSymbol": "sparkle",
+    "knownSupportDirs": ["claude"],
+    "rules": [
+      { "ruleId": "agent-claude-cache", "relPath": "Library/Application Support/Claude/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Claude Desktop 渲染缓存", "plainHint": "网页渲染临时缓存，不触碰登录态、MCP 与配置。" },
+      { "ruleId": "ai-claude-codecache", "relPath": "Library/Application Support/Claude/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Claude 脚本编译缓存", "plainHint": "界面脚本缓存，重启后自动生成。" },
+      { "ruleId": "ai-claude-gpu", "relPath": "Library/Application Support/Claude/GPUCache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Claude 图形缓存", "plainHint": "图形渲染临时缓存，可安全清理。" },
+      { "ruleId": "ai-claude-logs", "relPath": "Library/Logs/Claude", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Claude 客户端日志", "plainHint": "运行与 MCP 诊断日志，不影响配置。" }
+    ]
+  },
+  {
+    "appId": "kimi",
+    "displayName": "Kimi 桌面端",
+    "vendor": "月之暗面",
+    "category": "vendorDesktop",
+    "iconSymbol": "moon.stars",
+    "knownSupportDirs": ["kimi", "kimi-desktop", "moonshot"],
+    "rules": [
+      { "ruleId": "ai-kimi-cache", "relPath": "Library/Application Support/Kimi/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi 界面缓存", "plainHint": "桌面端渲染临时缓存，删后自动重建。" },
+      { "ruleId": "ai-kimi-codecache", "relPath": "Library/Application Support/Kimi/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi 脚本缓存", "plainHint": "界面脚本缓存，不影响账号与对话。" },
+      { "ruleId": "ai-kimi-logs", "relPath": "Library/Application Support/Kimi/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi 运行日志", "plainHint": "诊断日志，可放心清理。" },
+      { "ruleId": "ai-kimi-desktop-cache", "relPath": "Library/Application Support/kimi-desktop/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi Desktop 界面缓存", "plainHint": "桌面端渲染缓存，删后自动恢复。" },
+      { "ruleId": "ai-kimi-desktop-codecache", "relPath": "Library/Application Support/kimi-desktop/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi Desktop 脚本缓存", "plainHint": "脚本字节码缓存，不影响登录与会话。" }
+    ]
+  },
+  {
+    "appId": "deepseek-desktop",
+    "displayName": "DeepSeek 桌面端",
+    "vendor": "DeepSeek",
+    "category": "vendorDesktop",
+    "iconSymbol": "water.waves",
+    "knownSupportDirs": ["deepseek"],
+    "rules": [
+      { "ruleId": "ai-deepseek-cache", "relPath": "Library/Application Support/DeepSeek/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "DeepSeek 界面缓存", "plainHint": "网页渲染临时缓存，不影响对话与账号。" },
+      { "ruleId": "ai-deepseek-codecache", "relPath": "Library/Application Support/DeepSeek/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "DeepSeek 脚本缓存", "plainHint": "界面脚本缓存，重启自动恢复。" }
+    ]
+  },
+  {
+    "appId": "qwen-desktop",
+    "displayName": "通义千问桌面端",
+    "vendor": "阿里云",
+    "category": "vendorDesktop",
+    "iconSymbol": "aqi.medium",
+    "knownSupportDirs": ["qwen", "tongyi"],
+    "rules": [
+      { "ruleId": "ai-qwen-cache", "relPath": "Library/Application Support/Qwen/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "通义千问界面缓存", "plainHint": "客户端临时缓存，清理不影响对话。" },
+      { "ruleId": "ai-tongyi-cache", "relPath": "Library/Application Support/Tongyi/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "通义桌面端缓存", "plainHint": "客户端临时缓存，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "yuanbao",
+    "displayName": "腾讯元宝",
+    "vendor": "腾讯",
+    "category": "vendorDesktop",
+    "iconSymbol": "oval.portrait",
+    "knownSupportDirs": ["yuanbao", "tencentyuanbao"],
+    "rules": [
+      { "ruleId": "ai-yuanbao-cache", "relPath": "Library/Application Support/Yuanbao/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "元宝界面缓存", "plainHint": "客户端渲染缓存，删后自动重建，不影响历史对话。" },
+      { "ruleId": "ai-yuanbao-logs", "relPath": "Library/Application Support/Yuanbao/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "元宝运行日志", "plainHint": "客户端诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "grok-build",
+    "displayName": "Grok Build",
+    "vendor": "xAI",
+    "category": "vendorDesktop",
+    "iconSymbol": "bolt.circle",
+    "knownSupportDirs": ["grok build", "grok"],
+    "rules": [
+      { "ruleId": "ai-grok-cache", "relPath": "Library/Application Support/Grok Build/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Grok Build 界面缓存", "plainHint": "渲染临时缓存，不影响配置与快照。" },
+      { "ruleId": "ai-grok-snapshots", "relPath": "Library/Application Support/Grok Build/snapshots", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 记忆库", "title": "Grok Build 检查点快照", "plainHint": "包含对话与工作区检查点，已永久锁定保护。" }
+    ]
+  },
+  {
+    "appId": "perplexity",
+    "displayName": "Perplexity",
+    "vendor": "Perplexity AI",
+    "category": "vendorDesktop",
+    "iconSymbol": "magnifyingglass.circle",
+    "knownSupportDirs": ["perplexity"],
+    "rules": [
+      { "ruleId": "ai-perplexity-cache", "relPath": "Library/Application Support/Perplexity/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Perplexity 界面缓存", "plainHint": "客户端渲染缓存，删后自动恢复，不影响搜索历史。" },
+      { "ruleId": "ai-perplexity-codecache", "relPath": "Library/Application Support/Perplexity/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Perplexity 脚本缓存", "plainHint": "脚本缓存，重启自动重建。" }
+    ]
+  },
+  {
+    "appId": "poe",
+    "displayName": "Poe",
+    "vendor": "Quora",
+    "category": "vendorDesktop",
+    "iconSymbol": "ellipsis.bubble",
+    "knownSupportDirs": ["poe"],
+    "rules": [
+      { "ruleId": "ai-poe-cache", "relPath": "Library/Application Support/Poe/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Poe 界面缓存", "plainHint": "桌面端渲染临时缓存，不影响机器人与历史对话。" }
+    ]
+  },
+  {
+    "appId": "monica",
+    "displayName": "Monica",
+    "vendor": "Monica AI",
+    "category": "vendorDesktop",
+    "iconSymbol": "sparkles",
+    "knownSupportDirs": ["monica"],
+    "rules": [
+      { "ruleId": "ai-monica-cache", "relPath": "Library/Application Support/Monica/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Monica 界面缓存", "plainHint": "客户端渲染缓存，删后自动恢复。" },
+      { "ruleId": "ai-monica-codecache", "relPath": "Library/Application Support/Monica/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Monica 脚本缓存", "plainHint": "脚本字节码缓存，不影响账号。" }
+    ]
+  },
+  {
+    "appId": "ima",
+    "displayName": "腾讯 ima",
+    "vendor": "腾讯",
+    "category": "vendorDesktop",
+    "iconSymbol": "books.vertical",
+    "knownSupportDirs": ["ima", "ima.copilot"],
+    "rules": [
+      { "ruleId": "ai-ima-cache", "relPath": "Library/Application Support/ima/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "ima 界面缓存", "plainHint": "桌面端渲染缓存，不影响个人知识库文档。" },
+      { "ruleId": "ai-ima-logs", "relPath": "Library/Application Support/ima/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "ima 运行日志", "plainHint": "运行诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "manus",
+    "displayName": "Manus",
+    "vendor": "Manus AI",
+    "category": "vendorDesktop",
+    "iconSymbol": "hand.point.up.left",
+    "knownSupportDirs": ["manus"],
+    "rules": [
+      { "ruleId": "ai-manus-cache", "relPath": "Library/Application Support/Manus/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Manus 界面缓存", "plainHint": "桌面端渲染临时缓存，不影响任务记录。" }
+    ]
+  },
+  {
+    "appId": "flowith",
+    "displayName": "Flowith",
+    "vendor": "Flowith",
+    "category": "vendorDesktop",
+    "iconSymbol": "point.3.connected.trianglepath.dotted",
+    "knownSupportDirs": ["flowith"],
+    "rules": [
+      { "ruleId": "ai-flowith-cache", "relPath": "Library/Application Support/Flowith/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Flowith 画布缓存", "plainHint": "网页渲染缓存，不影响云端画布与知识库。" }
+    ]
+  },
+  {
+    "appId": "chatglm",
+    "displayName": "智谱清言",
+    "vendor": "智谱 AI",
+    "category": "vendorDesktop",
+    "iconSymbol": "text.bubble",
+    "knownSupportDirs": ["chatglm", "zhipu"],
+    "rules": [
+      { "ruleId": "ai-chatglm-cache", "relPath": "Library/Application Support/ChatGLM/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "智谱清言界面缓存", "plainHint": "客户端临时缓存，删后自动重建。" }
+    ]
+  },
+  {
+    "appId": "minimax-desktop",
+    "displayName": "海螺 AI",
+    "vendor": "MiniMax",
+    "category": "vendorDesktop",
+    "iconSymbol": "waveform",
+    "knownSupportDirs": ["hailuo", "minimax"],
+    "rules": [
+      { "ruleId": "ai-hailuo-cache", "relPath": "Library/Application Support/Hailuo/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "海螺 AI 界面缓存", "plainHint": "客户端渲染缓存，不影响历史作品。" }
+    ]
+  },
+
+  {
+    "appId": "cursor",
+    "displayName": "Cursor",
+    "vendor": "Anysphere",
+    "category": "aiIde",
+    "iconSymbol": "cursorarrow.rays",
+    "knownSupportDirs": ["cursor"],
+    "rules": [
+      { "ruleId": "agent-cursor-cache", "relPath": "Library/Application Support/Cursor/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cursor 渲染缓存", "plainHint": "仅界面渲染缓存，不触碰规则、插件与对话。" },
+      { "ruleId": "agent-cursor-data", "relPath": "Library/Application Support/Cursor/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cursor V8 编译缓存", "plainHint": "脚本字节码缓存，删后自动重建。" },
+      { "ruleId": "agent-cursor-logs", "relPath": "Library/Application Support/Cursor/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cursor 运行日志", "plainHint": "历史诊断日志，不影响历史对话。" },
+      { "ruleId": "cursor-snapshots", "relPath": "Library/Application Support/Cursor/snapshots", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 记忆库", "title": "Cursor / Grok Build 检查点", "plainHint": "快照可能引用其他智能体会话，已锁定保护，请勿按年龄单删。" },
+      { "ruleId": "cursor-user", "relPath": "Library/Application Support/Cursor/User", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 配置", "title": "Cursor 规则与工作区配置", "plainHint": "IDE 设置、快捷键与 Rules，已锁定保护。" }
+    ]
+  },
+  {
+    "appId": "windsurf",
+    "displayName": "Windsurf",
+    "vendor": "Codeium",
+    "category": "aiIde",
+    "iconSymbol": "wind",
+    "knownSupportDirs": ["windsurf"],
+    "rules": [
+      { "ruleId": "ai-windsurf-cache", "relPath": "Library/Application Support/Windsurf/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Windsurf 渲染缓存", "plainHint": "界面渲染临时缓存，不影响配置与对话。" },
+      { "ruleId": "ai-windsurf-data", "relPath": "Library/Application Support/Windsurf/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Windsurf 编译缓存", "plainHint": "V8 脚本字节码缓存，可安全重建。" },
+      { "ruleId": "ai-windsurf-logs", "relPath": "Library/Application Support/Windsurf/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Windsurf 运行日志", "plainHint": "诊断日志，可放心清理。" },
+      { "ruleId": "ai-windsurf-user", "relPath": "Library/Application Support/Windsurf/User", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 配置", "title": "Windsurf 用户配置", "plainHint": "IDE 设置与规则，已锁定保护。" }
+    ]
+  },
+  {
+    "appId": "trae",
+    "displayName": "Trae",
+    "vendor": "字节跳动",
+    "category": "aiIde",
+    "iconSymbol": "chevron.left.forwardslash.chevron.right",
+    "knownSupportDirs": ["trae", "trae cn"],
+    "rules": [
+      { "ruleId": "ai-trae-cache", "relPath": "Library/Application Support/Trae/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Trae 渲染缓存", "plainHint": "界面渲染临时缓存，不影响规则与项目。" },
+      { "ruleId": "ai-trae-data", "relPath": "Library/Application Support/Trae/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Trae 编译缓存", "plainHint": "脚本字节码缓存，删后自动重建。" },
+      { "ruleId": "ai-trae-logs", "relPath": "Library/Application Support/Trae/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Trae 运行日志", "plainHint": "诊断日志，可放心清理。" },
+      { "ruleId": "ai-trae-cn-cache", "relPath": "Library/Application Support/Trae CN/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Trae 国内版渲染缓存", "plainHint": "界面渲染缓存，可安全清理。" },
+      { "ruleId": "ai-trae-user", "relPath": "Library/Application Support/Trae/User", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 配置", "title": "Trae 用户配置", "plainHint": "IDE 设置与规则，已锁定保护。" }
+    ]
+  },
+  {
+    "appId": "antigravity",
+    "displayName": "Antigravity",
+    "vendor": "Google",
+    "category": "aiIde",
+    "iconSymbol": "atom",
+    "knownSupportDirs": ["antigravity"],
+    "rules": [
+      { "ruleId": "agent-agy-cache", "relPath": "Library/Application Support/Antigravity/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Antigravity 渲染缓存", "plainHint": "仅界面渲染缓存，严禁触碰 brain 与记忆库。" },
+      { "ruleId": "agent-agy-logs", "relPath": "Library/Application Support/Antigravity/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Antigravity 运行日志", "plainHint": "旧运行日志，不触碰对话与规则。" },
+      { "ruleId": "agy-brain", "relPath": ".gemini/antigravity/brain", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 记忆库", "title": "Antigravity 对话与记忆", "plainHint": "对话、产物与知识库，永久受黑名单保护。" }
+    ]
+  },
+  {
+    "appId": "kiro",
+    "displayName": "Kiro",
+    "vendor": "AWS",
+    "category": "aiIde",
+    "iconSymbol": "wand.and.stars",
+    "knownSupportDirs": ["kiro"],
+    "rules": [
+      { "ruleId": "ai-kiro-cache", "relPath": "Library/Application Support/Kiro/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kiro 渲染缓存", "plainHint": "界面缓存，删后自动重建。" },
+      { "ruleId": "ai-kiro-data", "relPath": "Library/Application Support/Kiro/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kiro 编译缓存", "plainHint": "脚本字节码缓存，不影响规格文档与代码。" },
+      { "ruleId": "ai-kiro-logs", "relPath": "Library/Application Support/Kiro/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kiro 运行日志", "plainHint": "诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "vscode",
+    "displayName": "VS Code (AI 插件)",
+    "vendor": "Microsoft",
+    "category": "aiIde",
+    "iconSymbol": "curlybraces",
+    "knownSupportDirs": ["code"],
+    "rules": [
+      { "ruleId": "agent-vscode-data", "relPath": "Library/Application Support/Code/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "VS Code 编译缓存", "plainHint": "脚本缓存，不触碰插件、Copilot 与工作区。" },
+      { "ruleId": "ai-vscode-cache", "relPath": "Library/Application Support/Code/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "VS Code 界面缓存", "plainHint": "渲染临时缓存，可安全清理。" }
+    ]
+  },
+  {
+    "appId": "zed",
+    "displayName": "Zed AI",
+    "vendor": "Zed Industries",
+    "category": "aiIde",
+    "iconSymbol": "bolt.horizontal",
+    "knownSupportDirs": ["zed"],
+    "rules": [
+      { "ruleId": "ai-zed-logs", "relPath": "Library/Logs/Zed", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Zed 运行日志", "plainHint": "编辑器诊断日志，不影响配置与对话。" },
+      { "ruleId": "ai-zed-cache", "relPath": "Library/Caches/Zed", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Zed 语言服务缓存", "plainHint": "编辑器索引与临时缓存，可安全重建。" }
+    ]
+  },
+  {
+    "appId": "qoder",
+    "displayName": "Qoder",
+    "vendor": "阿里云",
+    "category": "aiIde",
+    "iconSymbol": "chevron.left.forwardslash.chevron.right",
+    "knownSupportDirs": ["qoder", "qoder cn"],
+    "rules": [
+      { "ruleId": "ai-qoder-cache", "relPath": "Library/Application Support/Qoder/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qoder 渲染缓存", "plainHint": "界面渲染缓存，不影响规则与项目。" },
+      { "ruleId": "ai-qoder-data", "relPath": "Library/Application Support/Qoder/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qoder 编译缓存", "plainHint": "脚本字节码缓存，删后自动重建。" },
+      { "ruleId": "ai-qoder-logs", "relPath": "Library/Application Support/Qoder/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qoder 运行日志", "plainHint": "诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "codebuddy",
+    "displayName": "CodeBuddy",
+    "vendor": "腾讯",
+    "category": "aiIde",
+    "iconSymbol": "person.2.wave.2",
+    "knownSupportDirs": ["codebuddy"],
+    "rules": [
+      { "ruleId": "ai-codebuddy-cache", "relPath": "Library/Application Support/CodeBuddy/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "CodeBuddy 渲染缓存", "plainHint": "IDE 界面临时缓存，删后自动恢复。" },
+      { "ruleId": "ai-codebuddy-data", "relPath": "Library/Application Support/CodeBuddy/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "CodeBuddy 编译缓存", "plainHint": "脚本字节码缓存，不影响工作区与规则。" },
+      { "ruleId": "ai-codebuddy-logs", "relPath": "Library/Application Support/CodeBuddy/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "CodeBuddy 运行日志", "plainHint": "诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "jetbrains-ai",
+    "displayName": "JetBrains Air / IDE 缓存",
+    "vendor": "JetBrains",
+    "category": "aiIde",
+    "iconSymbol": "cube.box",
+    "knownSupportDirs": ["jetbrains"],
+    "rules": [
+      { "ruleId": "ai-jetbrains-logs", "relPath": "Library/Logs/JetBrains", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "JetBrains 运行日志", "plainHint": "IDE 与 AI Assistant 诊断日志，不影响项目与插件。" }
+    ]
+  },
+  {
+    "appId": "vscodium",
+    "displayName": "VSCodium",
+    "vendor": "VSCodium",
+    "category": "aiIde",
+    "iconSymbol": "curlybraces.square",
+    "knownSupportDirs": ["vscodium"],
+    "rules": [
+      { "ruleId": "ai-vscodium-cache", "relPath": "Library/Application Support/VSCodium/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "VSCodium 渲染缓存", "plainHint": "界面缓存，删后自动重建。" },
+      { "ruleId": "ai-vscodium-data", "relPath": "Library/Application Support/VSCodium/CachedData", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "VSCodium 编译缓存", "plainHint": "脚本字节码缓存，不影响配置。" }
+    ]
+  },
+  {
+    "appId": "void-ide",
+    "displayName": "Void Editor",
+    "vendor": "Void",
+    "category": "aiIde",
+    "iconSymbol": "circle.dashed",
+    "knownSupportDirs": ["void"],
+    "rules": [
+      { "ruleId": "ai-void-cache", "relPath": "Library/Application Support/Void/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Void 渲染缓存", "plainHint": "界面临时缓存，不影响配置与模型设置。" },
+      { "ruleId": "ai-void-logs", "relPath": "Library/Application Support/Void/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Void 运行日志", "plainHint": "诊断日志，可安全清理。" }
+    ]
+  },
+  {
+    "appId": "pearai",
+    "displayName": "PearAI",
+    "vendor": "PearAI",
+    "category": "aiIde",
+    "iconSymbol": "leaf",
+    "knownSupportDirs": ["pearai"],
+    "rules": [
+      { "ruleId": "ai-pearai-cache", "relPath": "Library/Application Support/PearAI/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "PearAI 渲染缓存", "plainHint": "界面缓存，删后自动重建。" }
+    ]
+  },
+  {
+    "appId": "continue-dev",
+    "displayName": "Continue",
+    "vendor": "Continue Dev",
+    "category": "aiIde",
+    "iconSymbol": "arrow.triangle.2.circlepath",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-continue-logs", "relPath": ".continue/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Continue 运行日志", "plainHint": "插件诊断日志，不触碰 config.json 与索引。" },
+      { "ruleId": "ai-continue-sessions", "relPath": ".continue/sessions", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 记忆库", "title": "Continue 历史会话", "plainHint": "编码对话记录，已锁定保护。" }
+    ]
+  },
+
+  {
+    "appId": "claude-code",
+    "displayName": "Claude Code",
+    "vendor": "Anthropic",
+    "category": "cliAgent",
+    "iconSymbol": "terminal",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "agent-claude-debug", "relPath": ".claude/debug", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Claude Code 调试日志", "plainHint": "调试输出日志，不触碰会话历史与 CLAUDE.md。" },
+      { "ruleId": "claude-projects", "relPath": ".claude/projects", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 记忆库", "title": "Claude Code 会话记录", "plainHint": "历史编码会话与上下文，已锁定保护。" }
+    ]
+  },
+  {
+    "appId": "codex",
+    "displayName": "Codex CLI",
+    "vendor": "OpenAI",
+    "category": "cliAgent",
+    "iconSymbol": "apple.terminal",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "agent-codex-logs", "relPath": ".codex/log", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Codex CLI 运行日志", "plainHint": "运行日志，不触碰配置、会话记录与技能。" },
+      { "ruleId": "codex-home", "relPath": ".codex", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 配置", "title": "Codex CLI 配置与历史", "plainHint": "Codex 配置、历史会话与状态目录，核心资产已锁定。" }
+    ]
+  },
+  {
+    "appId": "gemini-cli",
+    "displayName": "Gemini CLI",
+    "vendor": "Google",
+    "category": "cliAgent",
+    "iconSymbol": "sparkles.rectangle.stack",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-gemini-tmp", "relPath": ".gemini/tmp", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Gemini CLI 临时缓存", "plainHint": "运行期临时文件，不影响记忆与配置。" }
+    ]
+  },
+  {
+    "appId": "opencode",
+    "displayName": "OpenCode",
+    "vendor": "OpenCode",
+    "category": "cliAgent",
+    "iconSymbol": "chevron.right.square",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-opencode-log", "relPath": ".local/share/opencode/log", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "OpenCode 运行日志", "plainHint": "诊断日志，不影响历史会话。" }
+    ]
+  },
+  {
+    "appId": "qwen-code",
+    "displayName": "Qwen Code",
+    "vendor": "阿里云",
+    "category": "cliAgent",
+    "iconSymbol": "terminal.fill",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-qwen-code-logs", "relPath": ".qwen/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qwen Code 运行日志", "plainHint": "终端助手诊断日志，不影响配置与历史。" },
+      { "ruleId": "ai-qwen-code-tmp", "relPath": ".qwen/tmp", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qwen Code 临时缓存", "plainHint": "运行期临时文件，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "kimi-code",
+    "displayName": "Kimi Code",
+    "vendor": "月之暗面",
+    "category": "cliAgent",
+    "iconSymbol": "moon.stars.fill",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-kimi-code-logs", "relPath": ".kimi/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi Code 运行日志", "plainHint": "终端智能体运行日志，不影响配置与记忆。" },
+      { "ruleId": "ai-kimi-code-cache", "relPath": ".kimi/cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Kimi Code 临时缓存", "plainHint": "本地临时缓存，删后自动重建。" }
+    ]
+  },
+  {
+    "appId": "jcode",
+    "displayName": "jcode",
+    "vendor": "jcode",
+    "category": "cliAgent",
+    "iconSymbol": "chevron.right.2",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-jcode-logs", "relPath": ".jcode/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "jcode 运行日志", "plainHint": "诊断日志，不影响会话与配置。" },
+      { "ruleId": "ai-jcode-cache", "relPath": ".jcode/cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "jcode 临时缓存", "plainHint": "本地临时缓存，可安全释放。" }
+    ]
+  },
+  {
+    "appId": "minimax-code",
+    "displayName": "MiniMax Code",
+    "vendor": "MiniMax",
+    "category": "cliAgent",
+    "iconSymbol": "terminal",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-minimax-logs", "relPath": ".minimax/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "MiniMax Code 运行日志", "plainHint": "运行日志，不影响密钥与会话。" }
+    ]
+  },
+  {
+    "appId": "aider",
+    "displayName": "Aider",
+    "vendor": "Aider",
+    "category": "cliAgent",
+    "iconSymbol": "wrench.and.screwdriver",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-aider-cache", "relPath": ".aider/caches", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Aider 索引缓存", "plainHint": "代码树索引缓存，删后自动重建，不影响 Git 记录。" }
+    ]
+  },
+  {
+    "appId": "goose",
+    "displayName": "Goose",
+    "vendor": "Block",
+    "category": "cliAgent",
+    "iconSymbol": "bird",
+    "knownSupportDirs": ["goose"],
+    "rules": [
+      { "ruleId": "ai-goose-logs", "relPath": ".local/state/goose/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Goose 运行日志", "plainHint": "诊断日志，不影响扩展配置与历史。" },
+      { "ruleId": "ai-goose-cache", "relPath": "Library/Application Support/Goose/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Goose 桌面端缓存", "plainHint": "界面渲染缓存，删后自动恢复。" }
+    ]
+  },
+  {
+    "appId": "cline",
+    "displayName": "Cline",
+    "vendor": "Cline",
+    "category": "cliAgent",
+    "iconSymbol": "command",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-cline-logs", "relPath": ".cline/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cline 运行日志", "plainHint": "诊断日志，不影响任务历史与规则。" }
+    ]
+  },
+  {
+    "appId": "droid",
+    "displayName": "Factory Droid",
+    "vendor": "Factory",
+    "category": "cliAgent",
+    "iconSymbol": "gearshape.2",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-droid-logs", "relPath": ".factory/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Droid 运行日志", "plainHint": "运行诊断日志，不影响配置。" }
+    ]
+  },
+  {
+    "appId": "hermes-agent",
+    "displayName": "Hermes Agent",
+    "vendor": "Hermes",
+    "category": "cliAgent",
+    "iconSymbol": "paperplane",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-hermes-logs", "relPath": ".hermes/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Hermes Agent 日志", "plainHint": "诊断日志，不影响配置与历史。" }
+    ]
+  },
+  {
+    "appId": "copilot-cli",
+    "displayName": "GitHub Copilot CLI",
+    "vendor": "GitHub",
+    "category": "cliAgent",
+    "iconSymbol": "chevron.left.forwardslash.chevron.right",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-copilot-logs", "relPath": ".copilot/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Copilot CLI 日志", "plainHint": "运行诊断日志，不影响登录态与会话。" }
+    ]
+  },
+  {
+    "appId": "crush",
+    "displayName": "Crush",
+    "vendor": "Charm",
+    "category": "cliAgent",
+    "iconSymbol": "sparkles",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-crush-logs", "relPath": ".local/share/crush/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Crush 运行日志", "plainHint": "终端日志，不影响配置。" }
+    ]
+  },
+
+  {
+    "appId": "dsh",
+    "displayName": "DeepSeek Harness",
+    "vendor": "DeepSeek",
+    "category": "localHarness",
+    "iconSymbol": "cpu",
+    "knownSupportDirs": ["deepseek harness", "dsh"],
+    "rules": [
+      { "ruleId": "ai-dsh-cache", "relPath": "Library/Application Support/DeepSeek Harness/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "DSH 桌面端渲染缓存", "plainHint": "界面临时缓存，不影响智能体人格与记忆。" },
+      { "ruleId": "ai-dsh-codecache", "relPath": "Library/Application Support/DeepSeek Harness/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "DSH 脚本编译缓存", "plainHint": "界面脚本缓存，重启后自动生成。" },
+      { "ruleId": "ai-dsh-logs", "relPath": "Library/Application Support/DeepSeek Harness/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "DSH 运行日志", "plainHint": "智能体运行日志，不影响记忆库。" },
+      { "ruleId": "ai-dsh-dot-logs", "relPath": ".dsh/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "DSH 本地日志", "plainHint": "运行期诊断日志，可安全清理。" }
+    ]
+  },
+  {
+    "appId": "workbuddy",
+    "displayName": "WorkBuddy",
+    "vendor": "WorkBuddy",
+    "category": "localHarness",
+    "iconSymbol": "briefcase",
+    "knownSupportDirs": ["workbuddy", "workbuddy ai"],
+    "rules": [
+      { "ruleId": "ai-workbuddy-cache", "relPath": "Library/Application Support/WorkBuddy/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "WorkBuddy 界面缓存", "plainHint": "客户端渲染缓存，删后自动重建，不影响任务与记忆。" },
+      { "ruleId": "ai-workbuddy-codecache", "relPath": "Library/Application Support/WorkBuddy/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "WorkBuddy 脚本缓存", "plainHint": "脚本字节码缓存，可放心清理。" },
+      { "ruleId": "ai-workbuddy-logs", "relPath": "Library/Application Support/WorkBuddy/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "WorkBuddy 运行日志", "plainHint": "诊断日志，不影响历史数据。" }
+    ]
+  },
+  {
+    "appId": "openclaw",
+    "displayName": "OpenClaw",
+    "vendor": "OpenClaw",
+    "category": "localHarness",
+    "iconSymbol": "pawprint",
+    "knownSupportDirs": ["openclaw"],
+    "rules": [
+      { "ruleId": "ai-openclaw-logs", "relPath": ".openclaw/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "OpenClaw 运行日志", "plainHint": "Agent 执行日志，不影响技能与配置。" },
+      { "ruleId": "ai-openclaw-cache", "relPath": "Library/Application Support/OpenClaw/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "OpenClaw 界面缓存", "plainHint": "桌面端临时缓存，删后自动重建。" }
+    ]
+  },
+  {
+    "appId": "cherry-studio",
+    "displayName": "Cherry Studio",
+    "vendor": "CherryHQ",
+    "category": "localHarness",
+    "iconSymbol": "tray.full",
+    "knownSupportDirs": ["cherrystudio"],
+    "rules": [
+      { "ruleId": "ai-cherry-cache", "relPath": "Library/Application Support/CherryStudio/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cherry Studio 界面缓存", "plainHint": "渲染临时缓存，不影响知识库与 API 配置。" },
+      { "ruleId": "ai-cherry-codecache", "relPath": "Library/Application Support/CherryStudio/Code Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cherry Studio 脚本缓存", "plainHint": "脚本缓存，重启自动恢复。" },
+      { "ruleId": "ai-cherry-logs", "relPath": "Library/Application Support/CherryStudio/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Cherry Studio 运行日志", "plainHint": "诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "chatbox",
+    "displayName": "Chatbox",
+    "vendor": "Chatbox",
+    "category": "localHarness",
+    "iconSymbol": "message",
+    "knownSupportDirs": ["xyz.chatboxapp.app", "chatbox"],
+    "rules": [
+      { "ruleId": "ai-chatbox-cache", "relPath": "Library/Application Support/xyz.chatboxapp.app/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Chatbox 界面缓存", "plainHint": "渲染临时缓存，不影响聊天记录与密钥。" },
+      { "ruleId": "ai-chatbox-logs", "relPath": "Library/Application Support/xyz.chatboxapp.app/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Chatbox 运行日志", "plainHint": "客户端日志，可安全清理。" }
+    ]
+  },
+  {
+    "appId": "noos",
+    "displayName": "Noos 个人外脑",
+    "vendor": "TALOS",
+    "category": "localHarness",
+    "iconSymbol": "brain.head.profile",
+    "knownSupportDirs": ["noos"],
+    "rules": [
+      { "ruleId": "noos-store", "relPath": ".local/share/noos", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "Agent 记忆库", "title": "Noos 个人知识与外脑", "plainHint": "个人认知底座，永久受黑名单保护。" }
+    ]
+  },
+  {
+    "appId": "anythingllm",
+    "displayName": "AnythingLLM",
+    "vendor": "Mintplex Labs",
+    "category": "localHarness",
+    "iconSymbol": "doc.text.magnifyingglass",
+    "knownSupportDirs": ["anythingllm-desktop"],
+    "rules": [
+      { "ruleId": "ai-anythingllm-cache", "relPath": "Library/Application Support/anythingllm-desktop/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "AnythingLLM 界面缓存", "plainHint": "桌面端渲染缓存，不影响本地向量库与文档。" },
+      { "ruleId": "ai-anythingllm-logs", "relPath": "Library/Application Support/anythingllm-desktop/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "AnythingLLM 运行日志", "plainHint": "诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "raycast-ai",
+    "displayName": "Raycast",
+    "vendor": "Raycast",
+    "category": "localHarness",
+    "iconSymbol": "command.square",
+    "knownSupportDirs": ["com.raycast.macos"],
+    "rules": [
+      { "ruleId": "ai-raycast-cache", "relPath": "Library/Caches/com.raycast.macos", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Raycast 扩展与界面缓存", "plainHint": "启动器与 AI 扩展临时缓存，不影响快捷键与脚本。" }
+    ]
+  },
+  {
+    "appId": "coze",
+    "displayName": "扣子 / Coze",
+    "vendor": "字节跳动",
+    "category": "localHarness",
+    "iconSymbol": "square.stack.3d.up",
+    "knownSupportDirs": ["coze"],
+    "rules": [
+      { "ruleId": "ai-coze-cache", "relPath": "Library/Application Support/Coze/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Coze 界面缓存", "plainHint": "客户端临时缓存，不影响工作流。" }
+    ]
+  },
+  {
+    "appId": "dify",
+    "displayName": "Dify 本地缓存",
+    "vendor": "LangGenius",
+    "category": "localHarness",
+    "iconSymbol": "flowchart",
+    "knownSupportDirs": ["dify"],
+    "rules": [
+      { "ruleId": "ai-dify-cache", "relPath": "Library/Application Support/Dify/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Dify 界面缓存", "plainHint": "临时渲染缓存，不影响工作流配置。" }
+    ]
+  },
+  {
+    "appId": "n8n",
+    "displayName": "n8n 自动化",
+    "vendor": "n8n",
+    "category": "localHarness",
+    "iconSymbol": "point.topleft.down.to.point.bottomright.curvepath",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-n8n-logs", "relPath": ".n8n/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "n8n 运行日志", "plainHint": "自动化执行日志，不影响工作流数据库。" }
+    ]
+  },
+  {
+    "appId": "astrbot",
+    "displayName": "AstrBot",
+    "vendor": "AstrBot",
+    "category": "localHarness",
+    "iconSymbol": "sparkles.tv",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-astrbot-logs", "relPath": ".astrbot/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "AstrBot 运行日志", "plainHint": "机器人运行日志，不影响人格与插件数据。" }
+    ]
+  },
+  {
+    "appId": "qwenpaw",
+    "displayName": "QwenPaw",
+    "vendor": "QwenPaw",
+    "category": "localHarness",
+    "iconSymbol": "pawprint.fill",
+    "knownSupportDirs": ["qwenpaw"],
+    "rules": [
+      { "ruleId": "ai-qwenpaw-logs", "relPath": ".qwenpaw/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "QwenPaw 运行日志", "plainHint": "诊断日志，不影响配置。" }
+    ]
+  },
+  {
+    "appId": "nowledge-mem",
+    "displayName": "Nowledge Mem",
+    "vendor": "Nowledge",
+    "category": "localHarness",
+    "iconSymbol": "brain",
+    "knownSupportDirs": ["nowledge", "nowledge mem"],
+    "rules": [
+      { "ruleId": "ai-nowledge-cache", "relPath": "Library/Application Support/Nowledge Mem/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Nowledge Mem 界面缓存", "plainHint": "仅界面渲染缓存，不触碰个人记忆库。" }
+    ]
+  },
+  {
+    "appId": "magpie",
+    "displayName": "Magpie 网关",
+    "vendor": "yetone",
+    "category": "localHarness",
+    "iconSymbol": "arrow.triangle.branch",
+    "knownSupportDirs": ["magpie"],
+    "rules": [
+      { "ruleId": "ai-magpie-logs", "relPath": ".config/magpie/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Magpie 网关日志", "plainHint": "本地网关运行日志，不触碰 settings.json 与密钥。" }
+    ]
+  },
+
+  {
+    "appId": "ollama",
+    "displayName": "Ollama",
+    "vendor": "Ollama",
+    "category": "localModel",
+    "iconSymbol": "cube",
+    "knownSupportDirs": ["ollama"],
+    "rules": [
+      { "ruleId": "ollama-models", "relPath": ".ollama/models", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "本地大模型权重", "title": "Ollama 本地模型权重", "plainHint": "硬编码永久保护，不参与任何自动清理。" },
+      { "ruleId": "ollama-logs", "relPath": ".ollama/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Ollama 运行日志", "plainHint": "仅服务运行日志，严禁触碰 .ollama/models 权重。" }
+    ]
+  },
+  {
+    "appId": "lmstudio",
+    "displayName": "LM Studio",
+    "vendor": "Element Labs",
+    "category": "localModel",
+    "iconSymbol": "cube.transparent",
+    "knownSupportDirs": ["lm studio"],
+    "rules": [
+      { "ruleId": "lmstudio-models", "relPath": ".lmstudio/models", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "本地大模型权重", "title": "LM Studio 模型权重", "plainHint": "硬编码永久保护的本地模型权重目录。" },
+      { "ruleId": "lmstudio-cache-models", "relPath": ".cache/lm-studio/models", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "本地大模型权重", "title": "LM Studio 历史模型", "plainHint": "硬编码永久保护的本地模型权重目录。" },
+      { "ruleId": "ai-lmstudio-cache", "relPath": "Library/Application Support/LM Studio/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "LM Studio 界面缓存", "plainHint": "仅界面渲染缓存，严禁触碰本地模型权重。" },
+      { "ruleId": "ai-lmstudio-logs", "relPath": "Library/Application Support/LM Studio/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "LM Studio 运行日志", "plainHint": "运行诊断日志，不触碰模型与配置。" }
+    ]
+  },
+  {
+    "appId": "huggingface",
+    "displayName": "HuggingFace Hub",
+    "vendor": "HuggingFace",
+    "category": "localModel",
+    "iconSymbol": "shippingbox",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "hf-hub", "relPath": ".cache/huggingface/hub", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "本地大模型权重", "title": "HuggingFace 模型缓存", "plainHint": "硬编码永久保护，避免重复下载数十 GB 权重。" }
+    ]
+  },
+  {
+    "appId": "comfyui",
+    "displayName": "ComfyUI",
+    "vendor": "Comfy Org",
+    "category": "localModel",
+    "iconSymbol": "photo.stack",
+    "knownSupportDirs": ["comfyui"],
+    "rules": [
+      { "ruleId": "ai-comfyui-cache", "relPath": "Library/Application Support/ComfyUI/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "ComfyUI 界面缓存", "plainHint": "桌面端渲染缓存，不影响工作流与模型。" },
+      { "ruleId": "ai-comfyui-logs", "relPath": "Library/Application Support/ComfyUI/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "ComfyUI 运行日志", "plainHint": "诊断日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "jan",
+    "displayName": "Jan",
+    "vendor": "Menlo Research",
+    "category": "localModel",
+    "iconSymbol": "cpu.fill",
+    "knownSupportDirs": ["jan"],
+    "rules": [
+      { "ruleId": "ai-jan-cache", "relPath": "Library/Application Support/Jan/Cache", "wholeDir": true, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Jan 界面缓存", "plainHint": "渲染缓存，不影响本地模型与对话。" },
+      { "ruleId": "ai-jan-logs", "relPath": "jan/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Jan 推理日志", "plainHint": "服务运行日志，可放心清理。" }
+    ]
+  },
+  {
+    "appId": "draw-things",
+    "displayName": "Draw Things",
+    "vendor": "Draw Things",
+    "category": "localModel",
+    "iconSymbol": "paintbrush",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-drawthings-cache", "relPath": "Library/Containers/com.liuliu.draw-things/Data/Library/Caches", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Draw Things 临时缓存", "plainHint": "生图过程临时缓存，不影响已下载模型与画作。" }
+    ]
+  },
+  {
+    "appId": "whisper",
+    "displayName": "Whisper 本地语音",
+    "vendor": "OpenAI Whisper",
+    "category": "localModel",
+    "iconSymbol": "mic",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-whisper-models", "relPath": ".cache/whisper", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "本地大模型权重", "title": "Whisper 语音识别模型", "plainHint": "本地语音模型权重，已锁定保护避免重复下载。" }
+    ]
+  },
+  {
+    "appId": "mlx",
+    "displayName": "Apple MLX 推理缓存",
+    "vendor": "Apple MLX",
+    "category": "localModel",
+    "iconSymbol": "memorychip",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-mlx-cache", "relPath": ".cache/mlx", "wholeDir": true, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "MLX 编译与推理缓存", "plainHint": "Apple Silicon 推理中间缓存，按需清理，不影响模型权重。" }
+    ]
+  },
+  {
+    "appId": "gpt4all",
+    "displayName": "GPT4All",
+    "vendor": "Nomic AI",
+    "category": "localModel",
+    "iconSymbol": "cube",
+    "knownSupportDirs": ["nomic.ai"],
+    "rules": [
+      { "ruleId": "ai-gpt4all-models", "relPath": "Library/Application Support/nomic.ai/GPT4All", "wholeDir": true, "tier": "protectedAsset", "legacyCategory": "本地大模型权重", "title": "GPT4All 本地模型库", "plainHint": "本地大模型与知识库文件，已锁定保护。" }
+    ]
+  },
+
+  {
+    "appId": "playwright",
+    "displayName": "Playwright 自动化浏览器",
+    "vendor": "Agent 浏览器引擎",
+    "category": "hiddenRuntime",
+    "iconSymbol": "globe",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "agent-playwright", "relPath": "Library/Caches/ms-playwright", "wholeDir": false, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "Playwright 浏览器内核", "plainHint": "AI 自动下载的临时测试浏览器（常占数 GB），清理后需要时可自动重装。" }
+    ]
+  },
+  {
+    "appId": "puppeteer",
+    "displayName": "Puppeteer 自动化浏览器",
+    "vendor": "Agent 浏览器引擎",
+    "category": "hiddenRuntime",
+    "iconSymbol": "safari",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "agent-puppeteer", "relPath": ".cache/puppeteer", "wholeDir": true, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "Puppeteer 浏览器缓存", "plainHint": "AI 网页自动化临时浏览器，按需清理，不影响个人 Chrome。" }
+    ]
+  },
+  {
+    "appId": "selenium",
+    "displayName": "Selenium 浏览器驱动",
+    "vendor": "Agent 浏览器引擎",
+    "category": "hiddenRuntime",
+    "iconSymbol": "network",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-selenium-cache", "relPath": ".cache/selenium", "wholeDir": true, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "Selenium 临时驱动缓存", "plainHint": "自动化脚本下载的浏览器驱动，按需清理可自动重拉。" }
+    ]
+  },
+  {
+    "appId": "fastembed",
+    "displayName": "FastEmbed / Torch 缓存",
+    "vendor": "本地向量运行时",
+    "category": "hiddenRuntime",
+    "iconSymbol": "square.grid.3x3",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-torch-cache", "relPath": ".cache/torch", "wholeDir": true, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "PyTorch 扩展与中间缓存", "plainHint": "AI 本地脚本产生的编译与模型中间缓存，按需清理。" }
+    ]
+  },
+  {
+    "appId": "mcp-npx",
+    "displayName": "MCP / npx 临时包缓存",
+    "vendor": "MCP 工具链",
+    "category": "hiddenRuntime",
+    "iconSymbol": "puzzlepiece.extension",
+    "knownSupportDirs": [],
+    "rules": [
+      { "ruleId": "ai-npx-cache", "relPath": ".npm/_npx", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "npx / MCP 临时执行包", "plainHint": "AI 临时拉起的 MCP Server 缓存包，删后再次调用时自动重建。" }
+    ]
+  }
+]

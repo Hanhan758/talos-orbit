@@ -1,10 +1,14 @@
-//! 声明式白名单清理引擎（rayon 全核并行 + 硬编码 AI 资产黑名单 + 自定义保护路径 + AI 资产体检）
+//! 声明式白名单清理引擎（rayon 全核并行 + AI 生态单一事实源注册表 + 启发式兜底 + 硬编码保护黑名单）
+
+pub mod registry;
 
 use jwalk::WalkDir;
 use rayon::prelude::*;
+pub use registry::{AiAppProfile, AiCategory, AiStorageItem, SafetyTier};
+use registry::{ai_ecosystem_apps, discover_heuristic_ai_caches};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::collections::HashSet;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -15,26 +19,21 @@ use talos_security::fs_guard::{capture_snapshot, verify_snapshot};
 use talos_security::protection;
 
 type RuleTuple = (&'static str, &'static str, &'static str, &'static str, &'static str, bool, bool, &'static str);
-type CleanJob = (PathBuf, String, &'static str, &'static str, &'static str, &'static str, bool, &'static str);
 
-/// (id, group, category, title, rel_to_home, whole_dir, default_selected, reason)
-const RULES: &[RuleTuple] = &[
-    // 1. 智能体与本地 AI 缓存（优先精确匹配，严守模型与记忆黑名单）
-    ("agent-playwright", "智能体开发缓存", "浏览器缓存", "Playwright 浏览器缓存", "Library/Caches/ms-playwright", false, false, "自动化浏览器临时内核，可按需重装。"),
-    ("agent-puppeteer", "智能体开发缓存", "浏览器缓存", "Puppeteer 浏览器缓存", ".cache/puppeteer", true, false, "Puppeteer 临时浏览器缓存。"),
-    ("agent-cursor-cache", "智能体开发缓存", "AI IDE 缓存", "Cursor 渲染缓存", "Library/Application Support/Cursor/Cache", true, true, "仅渲染缓存，不触碰配置与对话。"),
-    ("agent-cursor-data", "智能体开发缓存", "AI IDE 缓存", "Cursor V8 编译缓存", "Library/Application Support/Cursor/CachedData", true, true, "脚本字节码缓存，可安全重建。"),
-    ("agent-cursor-logs", "智能体开发缓存", "AI IDE 日志", "Cursor 运行日志", "Library/Application Support/Cursor/logs", false, true, "诊断日志，不影响历史对话。"),
-    ("agent-claude-cache", "智能体开发缓存", "AI 客户端", "Claude Desktop 缓存", "Library/Application Support/Claude/Cache", true, true, "网页缓存，不触碰登录态与配置。"),
-    ("agent-claude-debug", "智能体开发缓存", "Agent 日志", "Claude Code 调试日志", ".claude/debug", false, true, "调试日志，不触碰会话与 CLAUDE.md。"),
-    ("agent-codex-logs", "智能体开发缓存", "Agent 日志", "Codex CLI 日志", ".codex/log", false, true, "运行日志，不触碰配置与历史。"),
-    ("agent-vscode-data", "智能体开发缓存", "AI IDE 缓存", "VS Code 编译缓存", "Library/Application Support/Code/CachedData", true, true, "脚本缓存，不触碰插件与工作区。"),
-    ("agent-agy-cache", "智能体开发缓存", "Agent 客户端", "Antigravity 渲染缓存", "Library/Application Support/Antigravity/Cache", true, true, "仅渲染缓存，严禁触碰 brain 与记忆。"),
-    ("agent-agy-logs", "智能体开发缓存", "Agent 日志", "Antigravity 运行日志", "Library/Application Support/Antigravity/logs", false, true, "仅旧运行日志，不触碰对话与规则。"),
-    ("ai-ollama-logs", "智能体开发缓存", "本地模型日志", "Ollama 运行日志", ".ollama/logs", false, true, "仅服务运行日志，严禁触碰 .ollama/models 权重。"),
-    ("ai-lmstudio-cache", "智能体开发缓存", "本地模型缓存", "LM Studio 界面缓存", "Library/Application Support/LM Studio/Cache", true, true, "仅界面渲染缓存，严禁触碰本地模型权重。"),
-    ("ai-lmstudio-logs", "智能体开发缓存", "本地模型日志", "LM Studio 运行日志", "Library/Application Support/LM Studio/logs", false, true, "运行诊断日志，不触碰模型与配置。"),
-    // 2. 开发者工具与容器缓存
+struct CleanJob {
+    path: PathBuf,
+    full_title: String,
+    rule_id: String,
+    group: &'static str,
+    category: &'static str,
+    reason: String,
+    default_selected: bool,
+    metadata: Value,
+}
+
+/// 开发者工具与系统应用基础规则（AI 生态规则已收敛至 `registry::AI_ECOSYSTEM_APPS` 单一事实源）
+const DEV_AND_SYSTEM_RULES: &[RuleTuple] = &[
+    // 1. 开发者工具与容器缓存
     ("xcode-derived", "开发者工具缓存", "Xcode", "Xcode DerivedData", "Library/Developer/Xcode/DerivedData", false, true, "编译中间索引，可完全重编。"),
     ("xcode-sim-cache", "开发者工具缓存", "Xcode", "CoreSimulator 缓存", "Library/Developer/CoreSimulator/Caches", false, true, "模拟器运行镜像缓存，可安全重建。"),
     ("xcode-ios-support", "开发者工具缓存", "Xcode", "Xcode iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", false, false, "旧版真机调试符号（体积巨大），按需勾选清理。"),
@@ -51,7 +50,7 @@ const RULES: &[RuleTuple] = &[
     ("cocoapods-cache", "开发者工具缓存", "Apple / iOS", "CocoaPods 缓存", "Library/Caches/CocoaPods", true, true, "Pod 依赖下载缓存，可自动重拉。"),
     ("gradle-cache", "开发者工具缓存", "JVM", "Gradle 构建缓存", ".gradle/caches", false, false, "Gradle 本地依赖与构建缓存，按需清理。"),
     ("go-build", "开发者工具缓存", "Go", "Go 编译缓存", "Library/Caches/go-build", true, true, "Go 编译产物缓存。"),
-    // 3. 系统与应用缓存（兜底）
+    // 2. 系统与应用缓存（兜底）
     ("chrome-cache", "系统与应用缓存", "浏览器", "Chrome 缓存", "Library/Caches/Google/Chrome", true, true, "网页缓存，不影响书签与登录。"),
     ("user-caches", "系统与应用缓存", "应用缓存", "用户应用缓存", "Library/Caches", false, false, "应用运行缓存，移入废纸篓可重建。"),
     ("user-logs", "系统与应用缓存", "应用日志", "用户应用日志", "Library/Logs", false, true, "应用运行日志，可安全移入废纸篓。"),
@@ -67,6 +66,12 @@ pub struct AiAssetEntry {
     pub bytes: u64,
     pub protected: bool,
     pub note: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safety_tier: Option<SafetyTier>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_category: Option<AiCategory>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,7 +80,13 @@ pub struct AiAssetAuditReport {
     pub protected_bytes: u64,
     pub cleanable_bytes: u64,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub safe_cache_bytes: u64,
+    #[serde(default)]
+    pub review_slim_bytes: u64,
     pub items: Vec<AiAssetEntry>,
+    #[serde(default)]
+    pub profiles: Vec<AiAppProfile>,
 }
 
 pub fn is_forbidden_asset_path(path: &Path) -> bool {
@@ -88,7 +99,7 @@ pub fn is_user_protected_path(path: &Path, custom_protected: &[String]) -> bool 
 
 /// 专用规则优先。相同路径只收一次，通用规则不再把子项的父目录整包列入。
 fn push_candidate(jobs: &mut Vec<CleanJob>, seen: &mut HashSet<PathBuf>, job: CleanJob) {
-    let p = &job.0;
+    let p = &job.path;
     if seen.contains(p) || seen.iter().any(|q| q.starts_with(p) || p.starts_with(q)) { return; }
     seen.insert(p.clone());
     jobs.push(job);
@@ -99,7 +110,7 @@ pub fn scan_clean_candidates(home_root: &Path, cancelled: &Arc<AtomicBool>) -> V
     scan_clean_candidates_with_protected(home_root, &[], cancelled)
 }
 
-/// 全核并行扫描白名单候选（叠加硬编码 AI 黑名单 + 用户自定义保护路径）
+/// 全核并行扫描白名单候选（AI 生态单一事实源 + 启发式兜底 + 开发/系统基础规则 + 自定义保护路径）
 pub fn scan_clean_candidates_with_protected(
     home_root: &Path,
     custom_protected: &[String],
@@ -108,7 +119,82 @@ pub fn scan_clean_candidates_with_protected(
     let mut seen = HashSet::<PathBuf>::new();
     let mut jobs: Vec<CleanJob> = Vec::new();
 
-    for &(id, group, cat, title, rel, whole, def_sel, reason) in RULES {
+    // 1. 全量 AI 生态声明式规则（来自 ai-ecosystem.json，仅收集非红区规则）
+    for app in ai_ecosystem_apps() {
+        if cancelled.load(Ordering::SeqCst) { break; }
+        for rule in &app.rules {
+            if rule.tier.is_protected() { continue; }
+            let target = home_root.join(&rule.rel_path);
+            let Ok(meta) = fs::symlink_metadata(&target) else { continue };
+            if meta.file_type().is_symlink() { continue; }
+            let meta_val = json!({
+                "ruleId": rule.rule_id,
+                "appId": app.app_id,
+                "safetyTier": rule.tier,
+                "aiCategory": app.category,
+                "plainHint": rule.plain_hint,
+            });
+            if rule.whole_dir {
+                if protection::reason(&target, home_root, custom_protected).is_none() {
+                    push_candidate(&mut jobs, &mut seen, CleanJob {
+                        path: target,
+                        full_title: rule.title.clone(),
+                        rule_id: rule.rule_id.clone(),
+                        group: "智能体开发缓存",
+                        category: app.category.label(),
+                        reason: rule.plain_hint.clone(),
+                        default_selected: rule.tier.default_selected(),
+                        metadata: meta_val,
+                    });
+                }
+            } else if let Ok(rd) = fs::read_dir(&target) {
+                for entry in rd.flatten() {
+                    let child = entry.path();
+                    if protection::reason(&child, home_root, custom_protected).is_some() { continue; }
+                    if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
+                    let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    push_candidate(&mut jobs, &mut seen, CleanJob {
+                        path: child,
+                        full_title: format!("{} · {name}", rule.title),
+                        rule_id: rule.rule_id.clone(),
+                        group: "智能体开发缓存",
+                        category: app.category.label(),
+                        reason: rule.plain_hint.clone(),
+                        default_selected: rule.tier.default_selected(),
+                        metadata: meta_val.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    // 2. 未知 AI 桌面端启发式安全缓存兜底
+    if !cancelled.load(Ordering::SeqCst) {
+        for cand in discover_heuristic_ai_caches(home_root) {
+            if protection::reason(&cand.path, home_root, custom_protected).is_some() { continue; }
+            let meta_val = json!({
+                "ruleId": cand.rule_id,
+                "appId": cand.app_id,
+                "safetyTier": SafetyTier::SafeCache,
+                "aiCategory": AiCategory::VendorDesktop,
+                "plainHint": cand.plain_hint,
+                "heuristic": true,
+            });
+            push_candidate(&mut jobs, &mut seen, CleanJob {
+                path: cand.path,
+                full_title: cand.cache_label,
+                rule_id: cand.rule_id,
+                group: "智能体开发缓存",
+                category: AiCategory::VendorDesktop.label(),
+                reason: cand.plain_hint.into(),
+                default_selected: true,
+                metadata: meta_val,
+            });
+        }
+    }
+
+    // 3. 开发者工具与系统基础缓存
+    for &(id, group, cat, title, rel, whole, def_sel, reason) in DEV_AND_SYSTEM_RULES {
         if cancelled.load(Ordering::SeqCst) { break; }
         let target = home_root.join(rel);
         let Ok(meta) = fs::symlink_metadata(&target) else { continue };
@@ -116,7 +202,16 @@ pub fn scan_clean_candidates_with_protected(
 
         if whole {
             if protection::reason(&target, home_root, custom_protected).is_none() {
-                push_candidate(&mut jobs, &mut seen, (target, title.into(), id, group, cat, reason, def_sel, ""));
+                push_candidate(&mut jobs, &mut seen, CleanJob {
+                    path: target,
+                    full_title: title.into(),
+                    rule_id: id.into(),
+                    group,
+                    category: cat,
+                    reason: reason.into(),
+                    default_selected: def_sel,
+                    metadata: json!({ "ruleId": id }),
+                });
             }
         } else if let Ok(rd) = fs::read_dir(&target) {
             for entry in rd.flatten() {
@@ -131,35 +226,53 @@ pub fn scan_clean_candidates_with_protected(
                         for next in children.flatten() {
                             let part = next.path();
                             let label = format!("{title} · {name}/{}", next.file_name().to_string_lossy());
-                            push_candidate(&mut jobs, &mut seen, (part, label, id, group, cat, reason, def_sel, ""));
+                            push_candidate(&mut jobs, &mut seen, CleanJob {
+                                path: part,
+                                full_title: label,
+                                rule_id: id.into(),
+                                group,
+                                category: cat,
+                                reason: reason.into(),
+                                default_selected: def_sel,
+                                metadata: json!({ "ruleId": id }),
+                            });
                         }
                     }
                     continue;
                 }
-                push_candidate(&mut jobs, &mut seen, (child, format!("{title} · {name}"), id, group, cat, reason, def_sel, ""));
+                push_candidate(&mut jobs, &mut seen, CleanJob {
+                    path: child,
+                    full_title: format!("{title} · {name}"),
+                    rule_id: id.into(),
+                    group,
+                    category: cat,
+                    reason: reason.into(),
+                    default_selected: def_sel,
+                    metadata: json!({ "ruleId": id }),
+                });
             }
         }
     }
 
     let items = Mutex::new(Vec::with_capacity(jobs.len()));
-    jobs.into_par_iter().for_each(|(path, full_title, id, group, cat, reason, def_sel, _)| {
+    jobs.into_par_iter().for_each(|job| {
         if cancelled.load(Ordering::SeqCst) { return; }
-        let Ok(bytes) = protection::cleanable_bytes(&path, home_root, custom_protected, cancelled) else { return; };
+        let Ok(bytes) = protection::cleanable_bytes(&job.path, home_root, custom_protected, cancelled) else { return; };
         if bytes == 0 { return; }
-        if let Ok(snap) = capture_snapshot(&path) {
+        if let Ok(snap) = capture_snapshot(&job.path) {
             items.lock().unwrap().push(PlanItem {
-                id: format!("clean-{id}-{}", snap.ino),
-                title: full_title,
-                category: cat.into(),
-                group: Some(group.into()),
-                path: Some(path.to_string_lossy().into_owned()),
+                id: format!("clean-{}-{}", job.rule_id, snap.ino),
+                title: job.full_title,
+                category: job.category.into(),
+                group: Some(job.group.into()),
+                path: Some(job.path.to_string_lossy().into_owned()),
                 bytes,
                 protected: false,
-                selected_by_default: def_sel,
+                selected_by_default: job.default_selected,
                 requires_admin: false,
-                reason: Some(reason.into()),
+                reason: Some(job.reason),
                 snapshot: Some(snap),
-                metadata: json!({ "ruleId": id }),
+                metadata: job.metadata,
             });
         }
     });
@@ -169,38 +282,37 @@ pub fn scan_clean_candidates_with_protected(
     out
 }
 
-/// AI 资产只读体检：全景盘点受保护的模型权重/记忆库与可安全清理的 AI 缓存
+/// AI 生态全景只读体检：按应用聚合 🟢放心清 / 🟡可瘦身 / 🔴已锁定，并向后兼容 `items` 列表
 pub fn audit_ai_assets(home_root: &Path, cancelled: &Arc<AtomicBool>) -> AiAssetAuditReport {
     audit_ai_assets_with_protected(home_root, &[], cancelled)
 }
 
 pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[String], cancelled: &Arc<AtomicBool>) -> AiAssetAuditReport {
-    let specs: &[(&str, &str, &str, &str, bool, &str)] = &[
-        ("ollama-models", "Ollama 本地模型权重", "本地大模型权重", ".ollama/models", true, "硬编码永久保护，不参与任何自动清理。"),
-        ("hf-hub", "HuggingFace 模型缓存", "本地大模型权重", ".cache/huggingface/hub", true, "硬编码永久保护，避免重复下载数十 GB 权重。"),
-        ("lmstudio-models", "LM Studio 模型权重", "本地大模型权重", ".lmstudio/models", true, "硬编码永久保护的本地模型权重目录。"),
-        ("lmstudio-cache-models", "LM Studio 历史模型", "本地大模型权重", ".cache/lm-studio/models", true, "硬编码永久保护的本地模型权重目录。"),
-        ("agy-brain", "Antigravity 对话与记忆", "Agent 记忆库", ".gemini/antigravity/brain", true, "对话、产物与知识库，永久受黑名单保护。"),
-        ("noos-store", "Noos 个人知识与外脑", "Agent 记忆库", ".local/share/noos", true, "个人认知底座，永久受黑名单保护。"),
-        ("claude-projects", "Claude Code 会话记录", "Agent 记忆库", ".claude/projects", true, "历史编码会话与上下文，受保护。"),
-        ("codex-home", "Codex CLI 配置与历史", "Agent 配置", ".codex", true, "Codex 配置与状态目录，核心资产受保护。"),
-        ("cursor-snapshots", "Cursor / Grok Build 检查点", "Agent 记忆库", "Library/Application Support/Cursor/snapshots", true, "快照可能引用其他智能体的会话。请勿按文件年龄单独删除对象包。"),
-        ("cursor-user", "Cursor 规则与工作区配置", "Agent 配置", "Library/Application Support/Cursor/User", true, "IDE 设置、快捷键与规则，受保护。"),
-        ("playwright-cache", "Playwright 浏览器内核", "可清理 AI 缓存", "Library/Caches/ms-playwright", false, "自动化测试浏览器内核，可在空间气泡按需清理。"),
-        ("puppeteer-cache", "Puppeteer 浏览器缓存", "可清理 AI 缓存", ".cache/puppeteer", false, "临时浏览器内核，可安全清理。"),
-        ("cursor-cache", "Cursor 渲染与编译缓存", "可清理 AI 缓存", "Library/Application Support/Cursor/Cache", false, "界面渲染缓存，可在空间气泡安全释放。"),
-        ("agy-cache", "Antigravity 渲染缓存", "可清理 AI 缓存", "Library/Application Support/Antigravity/Cache", false, "仅界面缓存，不触碰 brain 记忆库。"),
-        ("claude-cache", "Claude Desktop 渲染缓存", "可清理 AI 缓存", "Library/Application Support/Claude/Cache", false, "桌面客户端临时缓存，可安全释放。"),
-        ("ollama-logs", "Ollama 服务日志", "可清理 AI 缓存", ".ollama/logs", false, "服务运行日志，可安全释放。"),
-    ];
+    struct MeasuredRule {
+        app_id: String,
+        display_name: String,
+        vendor: String,
+        ai_category: AiCategory,
+        icon_symbol: String,
+        is_heuristic: bool,
+        entry: AiAssetEntry,
+        tier: SafetyTier,
+    }
 
-    let mut items: Vec<AiAssetEntry> = specs
+    let static_tasks: Vec<_> = ai_ecosystem_apps()
+        .iter()
+        .flat_map(|app| app.rules.iter().map(move |rule| (app, rule)))
+        .collect();
+
+    let mut measured: Vec<MeasuredRule> = static_tasks
         .par_iter()
-        .filter_map(|&(id, name, category, rel, protected, note)| {
+        .filter_map(|&(app, rule)| {
             if cancelled.load(Ordering::Relaxed) { return None; }
-            let p = home_root.join(rel);
-            if protection::no_scan(&p) || talos_security::fs_guard::canonical_no_symlink(p.to_str()?).is_err() { return None; }
-            let (bytes, extra) = if protected {
+            let p = home_root.join(&rule.rel_path);
+            if protection::no_scan(&p) || talos_security::fs_guard::canonical_no_symlink(p.to_str()?).is_err() {
+                return None;
+            }
+            let (bytes, extra) = if rule.tier.is_protected() {
                 (measure_bytes(&p, cancelled), None)
             } else {
                 match protection::cleanable_bytes(&p, home_root, custom_protected, cancelled) {
@@ -208,28 +320,133 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
                     Err(reason) => (measure_bytes(&p, cancelled), Some(reason)),
                 }
             };
-            let protected = protected || extra.is_some();
             if bytes == 0 { return None; }
-            Some(AiAssetEntry {
-                id: id.into(),
-                name: name.into(),
-                category: if extra.is_some() { "受保护目录".into() } else { category.into() },
-                path: p.to_string_lossy().into_owned(),
-                bytes,
-                protected,
-                note: extra.unwrap_or_else(|| note.into()),
+            let effective_protected = rule.tier.is_protected() || extra.is_some();
+            let effective_tier = if effective_protected { SafetyTier::ProtectedAsset } else { rule.tier };
+            Some(MeasuredRule {
+                app_id: app.app_id.clone(),
+                display_name: app.display_name.clone(),
+                vendor: app.vendor.clone(),
+                ai_category: app.category,
+                icon_symbol: app.icon_symbol.clone(),
+                is_heuristic: false,
+                tier: effective_tier,
+                entry: AiAssetEntry {
+                    id: rule.rule_id.clone(),
+                    name: rule.title.clone(),
+                    category: if extra.is_some() { "受保护目录".into() } else { rule.legacy_category.clone() },
+                    path: p.to_string_lossy().into_owned(),
+                    bytes,
+                    protected: effective_protected,
+                    note: extra.unwrap_or_else(|| rule.plain_hint.clone()),
+                    app_id: Some(app.app_id.clone()),
+                    safety_tier: Some(effective_tier),
+                    ai_category: Some(app.category),
+                },
             })
         })
         .collect();
 
+    // 合并启发式发现的未知 AI 桌面端安全缓存
+    let heuristics = discover_heuristic_ai_caches(home_root);
+    let heuristic_measured: Vec<MeasuredRule> = heuristics
+        .into_par_iter()
+        .filter_map(|cand| {
+            if cancelled.load(Ordering::Relaxed) { return None; }
+            if protection::no_scan(&cand.path) || talos_security::fs_guard::canonical_no_symlink(cand.path.to_str()?).is_err() {
+                return None;
+            }
+            let (bytes, extra) = match protection::cleanable_bytes(&cand.path, home_root, custom_protected, cancelled) {
+                Ok(b) => (b, None),
+                Err(reason) => (measure_bytes(&cand.path, cancelled), Some(reason)),
+            };
+            if bytes == 0 { return None; }
+            let protected = extra.is_some();
+            let tier = if protected { SafetyTier::ProtectedAsset } else { SafetyTier::SafeCache };
+            Some(MeasuredRule {
+                app_id: cand.app_id.clone(),
+                display_name: cand.display_name,
+                vendor: "自动识别 AI 应用".into(),
+                ai_category: AiCategory::VendorDesktop,
+                icon_symbol: "sparkles".into(),
+                is_heuristic: true,
+                tier,
+                entry: AiAssetEntry {
+                    id: cand.rule_id,
+                    name: cand.cache_label,
+                    category: if protected { "受保护目录".into() } else { "可清理 AI 缓存".into() },
+                    path: cand.path.to_string_lossy().into_owned(),
+                    bytes,
+                    protected,
+                    note: extra.unwrap_or_else(|| cand.plain_hint.into()),
+                    app_id: Some(cand.app_id),
+                    safety_tier: Some(tier),
+                    ai_category: Some(AiCategory::VendorDesktop),
+                },
+            })
+        })
+        .collect();
+
+    measured.extend(heuristic_measured);
+
+    // 按应用 ID 聚合为 DDD 聚合根 AiAppProfile
+    let mut profile_map: HashMap<String, AiAppProfile> = HashMap::new();
+    let mut items: Vec<AiAssetEntry> = Vec::with_capacity(measured.len());
+
+    for m in measured {
+        let storage_item = AiStorageItem {
+            id: m.entry.id.clone(),
+            rule_id: m.entry.id.clone(),
+            title: m.entry.name.clone(),
+            plain_hint: m.entry.note.clone(),
+            path: m.entry.path.clone(),
+            bytes: m.entry.bytes,
+            tier: m.tier,
+            protected: m.entry.protected,
+        };
+        let profile = profile_map.entry(m.app_id.clone()).or_insert_with(|| AiAppProfile {
+            id: m.app_id,
+            display_name: m.display_name,
+            vendor: m.vendor,
+            category: m.ai_category,
+            icon_symbol: m.icon_symbol,
+            is_heuristic: m.is_heuristic,
+            safe_cache_bytes: 0,
+            review_slim_bytes: 0,
+            protected_bytes: 0,
+            total_bytes: 0,
+            items: Vec::new(),
+        });
+        match m.tier {
+            SafetyTier::SafeCache => profile.safe_cache_bytes += storage_item.bytes,
+            SafetyTier::ReviewSlim => profile.review_slim_bytes += storage_item.bytes,
+            SafetyTier::ProtectedAsset => profile.protected_bytes += storage_item.bytes,
+        }
+        profile.total_bytes += storage_item.bytes;
+        profile.items.push(storage_item);
+        items.push(m.entry);
+    }
+
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
+    let mut profiles: Vec<AiAppProfile> = profile_map.into_values().collect();
+    for p in &mut profiles {
+        p.items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.title.cmp(&b.title)));
+    }
+    profiles.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes).then_with(|| a.display_name.cmp(&b.display_name)));
+
     let protected_bytes = items.iter().filter(|i| i.protected).map(|i| i.bytes).sum();
-    let cleanable_bytes = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
+    let safe_cache_bytes = items.iter().filter(|i| !i.protected && i.safety_tier == Some(SafetyTier::SafeCache)).map(|i| i.bytes).sum();
+    let review_slim_bytes = items.iter().filter(|i| !i.protected && i.safety_tier == Some(SafetyTier::ReviewSlim)).map(|i| i.bytes).sum();
+    let cleanable_bytes = safe_cache_bytes + review_slim_bytes;
+
     AiAssetAuditReport {
         protected_bytes,
         cleanable_bytes,
         total_bytes: protected_bytes + cleanable_bytes,
+        safe_cache_bytes,
+        review_slim_bytes,
         items,
+        profiles,
     }
 }
 
@@ -269,11 +486,26 @@ pub fn execute_clean_item_with_protected(
     }
     let res = match sandbox_trash {
         Some(dir) => fs::rename(path, dir.join(path.file_name().unwrap_or_default())).map_err(|e| e.to_string()),
-        None => trash::delete(path).map_err(|e| e.to_string()),
+        None => move_to_system_trash(path),
     };
     match res {
         Ok(()) => mk(ItemStatus::Success, item.bytes, "已移入废纸篓（可在 Finder 恢复）。".into()),
         Err(e) => mk(ItemStatus::Failed, 0, format!("移入废纸篓失败：{e}")),
+    }
+}
+
+/// 在 macOS 上使用原生 `NSFileManager` 移入废纸篓，不经过 Finder AppleScript，避免触发访达权限阻断弹窗。
+fn move_to_system_trash(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::new();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(path).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        trash::delete(path).map_err(|e| e.to_string())
     }
 }
 
@@ -457,5 +689,36 @@ mod tests {
         assert_eq!(report.items.len(),2);
         assert_eq!(report.cleanable_bytes,0);
         assert!(report.items.iter().all(|r|r.protected));
+    }
+
+    #[test]
+    fn ecosystem_profiles_aggregate_multi_vendor_and_heuristic_safely() {
+        let h = tempdir().unwrap();
+        let doubao_cache = h.path().join("Library/Application Support/Doubao/Cache");
+        let workbuddy_cache = h.path().join("Library/Application Support/WorkBuddy/Cache");
+        let unknown_ai_cache = h.path().join("Library/Application Support/MyNext-AI/Cache");
+        let unknown_ai_db = h.path().join("Library/Application Support/MyNext-AI/Local Storage");
+        let ollama_models = h.path().join(".ollama/models");
+        for d in [&doubao_cache, &workbuddy_cache, &unknown_ai_cache, &unknown_ai_db, &ollama_models] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(doubao_cache.join("a.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(workbuddy_cache.join("b.bin"), vec![2u8; 4096]).unwrap();
+        fs::write(unknown_ai_cache.join("c.bin"), vec![3u8; 4096]).unwrap();
+        fs::write(unknown_ai_db.join("chat.sqlite"), vec![4u8; 4096]).unwrap();
+        fs::write(ollama_models.join("qwen.gguf"), vec![5u8; 8192]).unwrap();
+
+        let report = audit_ai_assets(h.path(), &Arc::new(AtomicBool::new(false)));
+        assert!(report.profiles.iter().any(|p| p.id == "doubao" && p.safe_cache_bytes >= 4096));
+        assert!(report.profiles.iter().any(|p| p.id == "workbuddy" && p.safe_cache_bytes >= 4096));
+        assert!(report.profiles.iter().any(|p| p.id == "heuristic-mynext-ai" && p.is_heuristic && p.safe_cache_bytes >= 4096));
+        assert!(report.profiles.iter().any(|p| p.id == "ollama" && p.protected_bytes >= 8192 && p.safe_cache_bytes == 0));
+        assert!(!report.items.iter().any(|i| i.path.contains("Local Storage")));
+
+        let clean = scan_clean_candidates(h.path(), &Arc::new(AtomicBool::new(false)));
+        assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("Doubao/Cache")));
+        assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("WorkBuddy/Cache")));
+        assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("MyNext-AI/Cache")));
+        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("Local Storage")));
     }
 }

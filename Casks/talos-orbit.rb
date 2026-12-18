@@ -1,6 +1,6 @@
 cask "talos-orbit" do
-  version "2.4.1"
-  sha256 "f749d4ed4e25175b0f8b42ad5be20b94b078841db5901e8cf6e1d5fbd4dc4883"
+  version "2.5.0"
+  sha256 "1c1f80f5d1bbe9459b31a55abd443c153e501e1363a41b0528e32db94e7a40cf"
 
   url "https://github.com/Hanhan758/talos-orbit/releases/download/v#{version}/TALOS-Orbit-#{version}-arm64.zip",
       verified: "github.com/Hanhan758/talos-orbit/"

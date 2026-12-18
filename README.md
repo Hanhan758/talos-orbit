@@ -6,7 +6,7 @@
 
 [下载 v2.4.1（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.4.1/TALOS-Orbit-2.4.1-arm64.zip) · [SHA-256 校验文件](https://github.com/Hanhan758/talos-orbit/releases/download/v2.4.1/TALOS-Orbit-2.4.1-arm64.zip.sha256) · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.4.1) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
 
-![Orbit 浅色概览，磁盘容量圆环、系统活动与存储体检入口](docs/screenshots/09-overview-light.png)
+![Orbit 浅色概览，磁盘容量圆环、系统活动与存储体检入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/09-overview-light.png)
 
 本页 19 张截图由 v2.4.1 的 SwiftUI 视图使用示例数据离屏渲染。部分原生控件和材质使用静态兼容样式，路径、项目及读数仅作演示。
 
@@ -29,14 +29,14 @@
 
 从概览底部或侧栏打开「存储体检 → 增长趋势」。首次检查建立基准，应用运行时默认每天记录一次常用目录。选择 1 天、7 天或 30 天对比变化。只有一天数据时，页面用圆环显示当天构成。
 
-![增长趋势展示选定范围的总量、采样曲线和每个目录的变化](docs/screenshots/11-growth.png)
+![增长趋势展示选定范围的总量、采样曲线和每个目录的变化](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/11-growth.png)
 
 在「设置 → 保护与操作记录 → 容量历史」中可以暂停记录、清除容量采样或选择保留 7、30、91 个自然日。暂停后仍可手动查看本次统计。清除历史不会移除原文件或会话。自选目录的项目名会用本机密钥生成代号后再保存。
 
 <details>
 <summary>查看容量历史与保护设置</summary>
 
-![设置中的容量历史开关、保留天数、清除历史与保护目录](docs/screenshots/19-settings.png)
+![设置中的容量历史开关、保留天数、清除历史与保护目录](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/19-settings.png)
 
 </details>
 
@@ -44,7 +44,7 @@
 
 「AI 资产」按类别展示总体占用，点圆环或图例筛选。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
 
-![AI 深查用圆环展示图片、音频和其他数据的占比，重复媒体单独显示](docs/screenshots/12-ai-depth.png)
+![AI 深查用圆环展示图片、音频和其他数据的占比，重复媒体单独显示](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/12-ai-depth.png)
 
 左侧圆环以本次分析的日志文本为分母。右侧小环以其中的媒体为分母，计算同一文件内重复编码的比例。重复内容已经计入会话容量，**不能当作可释放空间**。
 
@@ -56,13 +56,13 @@
 
 「构建产物」按 Rust、Node.js、Python、Swift 等类别展示分布。点「可清理」查看能加入清单的项目，点锁或信息按钮查看保留原因。近期活跃项目和 Git 工作树不默认勾选。包含已识别源码、数据库或交付文件的目录会整体保留。
 
-![构建产物按技术栈分组，区分受保护与可清理容量，列出项目和目录](docs/screenshots/04-build-artifacts.png)
+![构建产物按技术栈分组，区分受保护与可清理容量，列出项目和目录](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/04-build-artifacts.png)
 
 ### 如何保留两份文件并共享存储？
 
 在「重复文件」选择目录和大小下限。Orbit 先比对大小，再以 SHA-256 核对内容。左侧是保留来源，右侧是副本。展开一行可检查完整路径。所有副本默认不选中，下图展示手动选择后的状态。
 
-![APFS 重复文件核对，展示来源、副本和可优化空间](docs/screenshots/13-duplicates.png)
+![APFS 重复文件核对，展示来源、副本和可优化空间](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/13-duplicates.png)
 
 确认后，符合条件的同卷文件通过 APFS 克隆共享数据块，保留两个独立路径。后续写入会重新占用空间。请先停止正在编辑或同步这些文件的任务，重要资料另做备份。如果回执提示部分完成，请先核对两个版本再继续。
 
@@ -77,11 +77,11 @@
 <details>
 <summary>查看项目状态、库与备份、保护中心</summary>
 
-![本地项目和工作树按需留意、待复核及保留分类](docs/screenshots/14-projects.png)
+![本地项目和工作树按需留意、待复核及保留分类](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/14-projects.png)
 
-![库与备份核对清单及伴随文件，标记需要留意的项目](docs/screenshots/15-backups.png)
+![库与备份核对清单及伴随文件，标记需要留意的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/15-backups.png)
 
-![保护中心展示内置类别和自定义保护范围](docs/screenshots/16-protection.png)
+![保护中心展示内置类别和自定义保护范围](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/16-protection.png)
 
 </details>
 
@@ -93,46 +93,46 @@
 
 在「系统监测 → 网络」点按或拖动曲线，回看同一时刻的下载和上传速率。蓝色实线表示下载，青色虚线表示上传。最近 40 次采样保留在内存中，点列表按钮可查看数值。
 
-![网络监测的下载和上传双曲线与环形时间刻度](docs/screenshots/17-network.png)
+![网络监测的下载和上传双曲线与环形时间刻度](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/17-network.png)
 
 <details>
 <summary>展开查看深色概览、AI 资产、端口、监测和应用管理等页面</summary>
 
 #### 深色概览
 
-![深色概览与立体磁盘圆环](docs/screenshots/01-cockpit.png)
+![深色概览与立体磁盘圆环](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/01-cockpit.png)
 
 #### AI 资产
 
-![模型、配置、会话和缓存的分类占用](docs/screenshots/10-ai-assets.png)
+![模型、配置、会话和缓存的分类占用](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/10-ai-assets.png)
 
 #### 端口管理
 
 同一进程监听的多个地址和端口会合并显示。停止该进程会影响全部相关连接，请先保存工作。如果确认期间进程发生变化，刷新后再核对。
 
-![端口管理按进程合并监听地址](docs/screenshots/18-ports.png)
+![端口管理按进程合并监听地址](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/18-ports.png)
 
 #### CPU 与内存
 
-![按时间刻度回看 CPU 峰值与高占用进程](docs/screenshots/07-monitor.png)
+![按时间刻度回看 CPU 峰值与高占用进程](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/07-monitor.png)
 
 #### 磁盘地图
 
-![磁盘地图显示独占和共享空间](docs/screenshots/03-disk-sunburst.png)
+![磁盘地图显示独占和共享空间](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/03-disk-sunburst.png)
 
 #### 缓存清理
 
 点选一行即可查看影响。选择「核对所选」并再次确认后，文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
 
-![缓存检查器标出需要重新下载的项目](docs/screenshots/08-clean-review.png)
+![缓存检查器标出需要重新下载的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/08-clean-review.png)
 
-![同一份缓存清单的气泡视图](docs/screenshots/02-clean-bubbles.png)
+![同一份缓存清单的气泡视图](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/02-clean-bubbles.png)
 
 #### 应用管理与开发工具
 
-![应用图标视图、运行和保护标识](docs/screenshots/05-apps-grid.png)
+![应用图标视图、运行和保护标识](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/05-apps-grid.png)
 
-![开发工具的安装来源与更新状态](docs/screenshots/06-dev-tools.png)
+![开发工具的安装来源与更新状态](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/06-dev-tools.png)
 
 </details>
 

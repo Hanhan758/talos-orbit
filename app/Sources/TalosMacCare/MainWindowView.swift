@@ -51,9 +51,10 @@ struct MainWindowView: View {
                 Group {
                     switch state.selectedPage {
                     case .cockpit: OverviewView(state: state)
+                    case .ai: AiEcosystemView(state: state, store: state.aiEcosystem)
                     case .insights: InsightsView(state: state)
                     case .monitor: MonitorView(state: state)
-                    case .clean, .ai: CleanView(state: state)
+                    case .clean: CleanView(state: state)
                     case .disk: DiskView(state: state)
                     case .apps: AppsView(state: state)
                     case .settings: SettingsView(state: state)
@@ -128,8 +129,11 @@ struct MainWindowView: View {
     }
 
     private func progressBar(_ t: TalosTheme) -> some View {
-        HStack(spacing: 16) {
-            Label("执行中", systemImage: "arrow.right.circle").foregroundStyle(t.accent)
+        HStack(spacing: 14) {
+            TalosBallWebView(isDark: state.isDarkMode, emotion: "40", active: true)
+                .frame(width: 38, height: 38)
+                .allowsHitTesting(false)
+            Text("清理中").font(.callout.weight(.semibold)).foregroundStyle(t.accent)
             if let progress = state.activeProgress, progress.total > 0 {
                 Text(displayPath(progress.currentTitle ?? progress.message ?? "正在处理"))
                     .lineLimit(1).truncationMode(.middle)
@@ -143,7 +147,7 @@ struct MainWindowView: View {
             Spacer()
             Button("停止") { state.cancelActiveMutation() }
         }
-        .padding(.horizontal, 24).padding(.vertical, 12)
+        .padding(.horizontal, 20).padding(.vertical, 8)
         .background(.regularMaterial)
         .overlay(alignment: .top) { Rectangle().fill(t.borderSubtle).frame(height: 1) }
     }
@@ -187,18 +191,20 @@ private struct OrbitSidebar: View {
                 .padding(.leading, 19).padding(.top, 12).padding(.bottom, 16)
             List(selection: selection) {
                 row(.cockpit)
-                row(.monitor)
-                Section("储存空间") {
+                row(.ai)
+                Section("空间与清理") {
                     row(.clean)
-                    row(.disk(.sunburst))
                     row(.insights)
-                    row(.ai)
-                    row(.disk(.artifacts))
+                    row(.disk(.sunburst))
                 }
-                Section("应用与开发") {
+                Section("开发者工具") {
+                    row(.disk(.artifacts))
                     row(.apps(.uninstall))
                     row(.apps(.devTools))
                     row(.apps(.ports))
+                }
+                Section("系统") {
+                    row(.monitor)
                 }
             }
             .listStyle(.sidebar)
@@ -528,6 +534,8 @@ struct MenuBarHUDView: View {
                 Text("暂时没有监测数据").foregroundStyle(t.textSecondary)
             }
             Divider()
+            aiCompactSection(theme: t)
+            Divider()
             HStack(spacing: 8) {
                 Button(embedded ? "系统监测" : "打开主窗口") {
                     if embedded { state.selectedPage = .monitor }
@@ -548,6 +556,75 @@ struct MenuBarHUDView: View {
         }
         .padding(18).frame(width: 316).orbitGlass(t, radius: 22)
         .modifier(OrbitWindowStyle(state: state))
+    }
+
+    @ViewBuilder
+    private func aiCompactSection(theme t: TalosTheme) -> some View {
+        let store = state.aiEcosystem
+        let summary = store.summary
+        let topCleanable = store.allProfiles.filter { $0.safeCacheBytes > 0 }.prefix(3)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(summary.safeCacheBytes > 0 ? t.success : t.textTertiary)
+                        .frame(width: 6.5, height: 6.5)
+                    Text("AI 生态缓存").font(.callout.weight(.semibold))
+                }
+                Spacer()
+                if case .loaded = store.phase {
+                    Text(formatBytes(summary.safeCacheBytes))
+                        .font(.callout.weight(.semibold))
+                        .monospacedDigit()
+                } else {
+                    Text("扫描中…").font(.caption).foregroundStyle(t.textSecondary)
+                }
+            }
+            if !topCleanable.isEmpty {
+                VStack(spacing: 5) {
+                    ForEach(Array(topCleanable)) { profile in
+                        Button {
+                            store.selectedAppId = profile.id
+                            state.selectedPage = .ai
+                            showMain()
+                        } label: {
+                            HStack(spacing: 8) {
+                                AiAppIconView(profile: profile, dark: state.isDarkMode, size: 18)
+                                Text(profile.displayName)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Spacer()
+                                Text(formatBytes(profile.safeCacheBytes))
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(t.textSecondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button("AI 生态管家") {
+                    state.selectedPage = .ai
+                    showMain()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+                if summary.safeCacheBytes > 0 {
+                    Button("一键减负…") {
+                        state.selectedPage = .ai
+                        showMain()
+                        state.openSafeAiCleanupConfirm()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(state.isExecutingMutation || state.gateStatus?.locked == true)
+                }
+            }
+        }
     }
 
     private func meter(_ name: String, _ value: Double, _ color: Color) -> some View {

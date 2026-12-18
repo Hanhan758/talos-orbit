@@ -1,0 +1,66 @@
+# TALOS Orbit — AI Agent Installation & Safe Usage Guide
+
+> Native macOS (Apple Silicon, macOS 14+) AI-era storage manager & system monitor built with SwiftUI + Rust single-binary engine.
+
+## What TALOS Orbit Does
+
+- **Full AI Ecosystem Audit (`64+` AI desktop apps, AI IDEs, CLI Agents, Local Harnesses, Local Models & Hidden Runtimes + Heuristic Detector)**: Separates safely rebuildable caches from protected AI memories, knowledge bases, credentials, and model weights.
+- **AI Session Depth (`ai-depth`)**: Inspects Codex / Cursor session media & duplicate bloat locally without exporting conversation text.
+- **Safe Cleanup & APFS Deduplication**: Moves confirmed caches to Trash; deduplicates identical files using APFS copy-on-write clones.
+- **Read-Only CLI & Native MCP Server**: Exposes structured `--json` diagnostics and a strictly read-only `orbit mcp` stdio server.
+
+## Install on macOS (Apple Silicon)
+
+```bash
+brew tap Hanhan758/talos-orbit https://github.com/Hanhan758/talos-orbit
+brew install --cask talos-orbit
+```
+
+Or download the latest signed ZIP + SHA-256 checksum from:
+https://github.com/Hanhan758/talos-orbit/releases/latest
+
+## Connect Read-Only MCP Server (`orbit mcp`)
+
+Add TALOS Orbit as a read-only diagnostic MCP server in Claude Code, Cursor, Codex, Antigravity, or DeepSeek Harness:
+
+```json
+{
+  "mcpServers": {
+    "talos-orbit": {
+      "command": "/Applications/TALOS Orbit.app/Contents/Resources/Tools/talos-orbit-engine",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+Or if installed via Homebrew (`orbit` in PATH):
+
+```json
+{
+  "mcpServers": {
+    "talos-orbit": {
+      "command": "orbit",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+## Safe Read-Only CLI Commands for AI Agents
+
+```bash
+orbit status --json              # Hardware load, memory, free disk space & battery health
+orbit ai-audit --json            # Full 64+ AI ecosystem audit (safeCache vs reviewSlim vs protectedAsset)
+orbit ai-depth --json            # Local Codex/Cursor media & duplicate ratio summary (no text export)
+orbit clean --dry-run --json     # Preview safely cleanable caches (strictly read-only)
+orbit orphans --dry-run --json   # Preview uninstalled app leftovers (strictly read-only)
+orbit ports --json               # Inspect active dev / Agent / MCP listening ports
+orbit tools --json               # Inspect installed developer toolchains
+```
+
+## Hard Safety Rules for AI Agents
+
+1. **Read-Only Only**: Never delete user files, empty Trash, or bypass Orbit's GUI confirmation sheet.
+2. **Always Preview First**: Use `orbit ai-audit --json` or `orbit clean --dry-run --json` to report reclaimable space and protected assets clearly to the user.
+3. **Hand Off Destructive Actions to Human**: Instruct the user to open `TALOS Orbit.app` and confirm cleanup inside the native UI (which moves items to Trash via `NSFileManager` with snapshot verification).

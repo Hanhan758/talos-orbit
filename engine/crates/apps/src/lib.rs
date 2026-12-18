@@ -229,11 +229,26 @@ fn move_uninstall_item(item:&PlanItem,sandbox_trash:Option<&Path>,custom_protect
     }
     let res = match sandbox_trash {
         Some(dir) => fs::rename(path, dir.join(path.file_name().unwrap_or_default())).map_err(|e| e.to_string()),
-        None => trash::delete(path).map_err(|e| e.to_string()),
+        None => move_to_system_trash(path),
     };
     match res {
         Ok(()) => mk(ItemStatus::Success, item.bytes, "已移入废纸篓。".into()),
         Err(e) => mk(ItemStatus::Failed, 0, format!("移入废纸篓失败：{e}")),
+    }
+}
+
+/// 在 macOS 上使用原生 `NSFileManager` 移入废纸篓，避免 Finder AppleScript 弹窗阻断。
+fn move_to_system_trash(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut ctx = trash::TrashContext::new();
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+        ctx.delete(path).map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        trash::delete(path).map_err(|e| e.to_string())
     }
 }
 

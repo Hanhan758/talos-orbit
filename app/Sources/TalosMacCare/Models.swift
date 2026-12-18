@@ -17,7 +17,7 @@ enum SidebarPage: Hashable {
         case .cockpit: "概览"
         case .monitor: "系统监测"
         case .insights: "存储体检"
-        case .ai: "AI 资产"
+        case .ai: "AI 生态管家"
         case .clean: "缓存清理"
         case .disk(let mode): mode.title
         case .apps(let tab): tab.title
@@ -30,7 +30,7 @@ enum SidebarPage: Hashable {
         case .cockpit: "macbook"
         case .monitor: "waveform.path.ecg"
         case .insights: "chart.xyaxis.line"
-        case .ai: "lock.shield"
+        case .ai: "sparkles.rectangle.stack"
         case .clean: "sparkles"
         case .disk(.sunburst): "internaldrive"
         case .disk(.artifacts): "shippingbox"
@@ -151,8 +151,49 @@ struct DevPortEntry: Decodable, Identifiable { let id, processName, address, cat
 struct DevPortsPayload: Decodable { let ports: [DevPortEntry] }
 struct StopProcessResult: Decodable { let pid: UInt32; let ok: Bool; let message: String }
 
-struct AiAssetEntry: Decodable, Identifiable { let id, name, category, path, note: String; let bytes: UInt64; let protected: Bool }
-struct AiAssetAuditReport: Decodable { let protectedBytes, cleanableBytes, totalBytes: UInt64; let items: [AiAssetEntry] }
+struct AiAssetEntry: Decodable, Identifiable {
+    let id, name, category, path, note: String
+    let bytes: UInt64
+    let protected: Bool
+    var appId: String? = nil
+    var safetyTier: SafetyTier? = nil
+    var aiCategory: AiCategory? = nil
+}
+
+struct AiAssetAuditReport: Decodable {
+    let protectedBytes, cleanableBytes, totalBytes: UInt64
+    var safeCacheBytes: UInt64? = nil
+    var reviewSlimBytes: UInt64? = nil
+    let items: [AiAssetEntry]
+    var profiles: [AiAppProfile]? = nil
+
+    /// 优先使用 Rust 引擎聚合好的 `profiles`，兼容旧协议或测试夹具时自动回退聚合。
+    var resolvedProfiles: [AiAppProfile] {
+        if let profiles, !profiles.isEmpty { return profiles }
+        guard !items.isEmpty else { return [] }
+        let grouped = Dictionary(grouping: items) { $0.appId ?? $0.category }
+        return grouped.map { key, list in
+            let storageItems = list.map { entry in
+                let tier = entry.safetyTier ?? (entry.protected ? .protectedAsset : .safeCache)
+                return AiStorageItem(
+                    id: entry.id, ruleId: entry.id, title: entry.name,
+                    plainHint: entry.note.isEmpty ? tier.plainDescription : entry.note,
+                    path: entry.path, bytes: entry.bytes, tier: tier, protected: entry.protected
+                )
+            }
+            let safe = storageItems.filter { $0.tier == .safeCache }.reduce(0) { $0 + $1.bytes }
+            let review = storageItems.filter { $0.tier == .reviewSlim }.reduce(0) { $0 + $1.bytes }
+            let locked = storageItems.filter { $0.tier == .protectedAsset }.reduce(0) { $0 + $1.bytes }
+            return AiAppProfile(
+                id: key, displayName: key, vendor: "本机 AI 资产",
+                category: list.first?.aiCategory ?? .localHarness,
+                iconSymbol: "sparkles", isHeuristic: false,
+                safeCacheBytes: safe, reviewSlimBytes: review, protectedBytes: locked,
+                totalBytes: safe + review + locked, items: storageItems
+            )
+        }.sorted { $0.totalBytes > $1.totalBytes }
+    }
+}
 struct UserSettingsPayload: Decodable { let customProtectedPaths: [String] }
 
 struct PlanItemMetadata: Decodable {
@@ -160,6 +201,10 @@ struct PlanItemMetadata: Decodable {
     var ruleId: String? = nil
     var sourcePath, sha256: String?
     var fileBytes: UInt64? = nil
+    var appId: String? = nil
+    var safetyTier: String? = nil
+    var aiCategory: String? = nil
+    var plainHint: String? = nil
 }
 struct PlanItem: Decodable, Identifiable {
     let id, title, category: String; let group, path, reason: String?; let bytes: UInt64

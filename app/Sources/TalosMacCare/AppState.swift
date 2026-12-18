@@ -107,6 +107,7 @@ enum OrbitAppearance: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     let engine = EngineClient()
     @Published var insights = InsightState()
+    @Published var aiEcosystem = AiEcosystemStore()
     var samplingTask: Task<Void, Never>?
 
     @Published var selectedPage: SidebarPage = .cockpit {
@@ -239,6 +240,7 @@ final class AppState: ObservableObject {
             try? await Task.sleep(nanoseconds: 250_000_000)
             loadUserSettings()
             scanClean()
+            auditAiAssets()
             loadInstalledApps()
             loadDevPorts()
             loadGrowthPreferences()
@@ -247,7 +249,7 @@ final class AppState: ObservableObject {
 
     func shutdown() { samplingTask?.cancel(); engine.terminateAll() }
     func refreshGateStatus() { Task { if let gs: GateStatus = try? await engine.run(operation: "gate-status") { gateStatus = gs } } }
-    func runSmartCheckup() { scanClean(); scanBuildArtifacts(); loadDevPorts() }
+    func runSmartCheckup() { scanClean(); auditAiAssets(); scanBuildArtifacts(); loadDevPorts() }
 
     private func fetch<T: Decodable>(_ op: String, payload: [String: Any] = [:], flag: ReferenceWritableKeyPath<AppState, Bool>, onSuccess: @escaping (T) -> Void) {
         guard !self[keyPath: flag] else { return }
@@ -355,9 +357,69 @@ final class AppState: ObservableObject {
     func auditAiAssets() {
         guard !isAuditingAi else { return }
         aiAudit = nil
-        fetch("ai-assets-audit", flag: \.isAuditingAi) { (r: AiAssetAuditReport) in
-            self.aiAudit = r
+        aiEcosystem.markScanning()
+        isAuditingAi = true
+        bannerError = nil
+        Task {
+            defer { isAuditingAi = false }
+            do {
+                let r: AiAssetAuditReport = try await engine.run(operation: "ai-assets-audit")
+                self.aiAudit = r
+                self.aiEcosystem.apply(report: r)
+            } catch {
+                self.bannerError = error.localizedDescription
+                self.aiEcosystem.markFailed(error.localizedDescription)
+            }
         }
+    }
+
+    /// 一键 AI 减负：仅选中整机「🟢 放心清」的 AI 缓存，经由统一确认门禁执行
+    func openSafeAiCleanupConfirm() {
+        guard let plan = cleanPlan else {
+            scanClean()
+            toastMessage = "正在刷新可清理缓存清单，请稍候片刻后再点「一键 AI 减负」。"
+            return
+        }
+        let ids = AiCleanupPolicy.safeAiCleanIds(in: plan)
+        guard !ids.isEmpty else {
+            toastMessage = "当前没有可一键清理的 AI 缓存，所有 AI 记忆与模型均已锁定保护。"
+            return
+        }
+        presentConfirmation(plan, selection: ids)
+    }
+
+    /// 按用户在 AI 生态管家中勾选的规则项发起清理确认（经由单一权威门禁）
+    func openSelectedAiCleanupConfirm() {
+        guard let plan = cleanPlan else {
+            scanClean()
+            toastMessage = "正在刷新可清理缓存清单，请稍候片刻后再点「清理」。"
+            return
+        }
+        let wantedRules = aiEcosystem.selectedRuleIds
+        let ids = Set(plan.items.compactMap { item -> String? in
+            guard !item.protected, let ruleId = item.metadata?.ruleId, wantedRules.contains(ruleId) else { return nil }
+            return item.id
+        })
+        guard !ids.isEmpty else {
+            toastMessage = "请先勾选至少一项可清理缓存，受保护的记忆与模型不会参与清理。"
+            return
+        }
+        presentConfirmation(plan, selection: ids)
+    }
+
+    /// 针对单个 AI 应用（或单条规则）发起安全清理确认，不绕过全局门禁
+    func openAiAppCleanConfirm(appId: String, ruleId: String? = nil, tier: SafetyTier? = nil) {
+        guard let plan = cleanPlan else {
+            scanClean()
+            toastMessage = "正在准备清理计划，请稍候重试。"
+            return
+        }
+        let ids = AiCleanupPolicy.matchingCleanIds(in: plan, appId: appId, ruleId: ruleId, tier: tier)
+        guard !ids.isEmpty else {
+            toastMessage = "该项目当前无可清理的缓存文件，或已受保护锁定。"
+            return
+        }
+        presentConfirmation(plan, selection: ids)
     }
     func loadUserSettings() {
         Task {

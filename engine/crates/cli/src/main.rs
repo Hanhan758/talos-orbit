@@ -5,6 +5,7 @@ mod insights;
 mod growth;
 mod projects;
 mod databases;
+mod mcp;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -146,7 +147,7 @@ fn main() {
     let cancel = Arc::new(AtomicBool::new(false));
     let needs_signal_bridge = matches!(
         op.as_str(),
-        "growth-scan" | "ai-depth" | "projects-audit" | "backup-audit" | "duplicates-plan" | "serve" | "watch-status" | "disk-scan" | "artifacts-plan" | "clean-plan" | "orphans-plan"
+        "growth-scan" | "ai-depth" | "projects-audit" | "backup-audit" | "duplicates-plan" | "serve" | "mcp" | "watch-status" | "disk-scan" | "artifacts-plan" | "clean-plan" | "orphans-plan"
             | "ai-assets-audit" | "updates-plan" | "execute" | "clean" | "orphans" | "ai-audit"
     );
     if needs_signal_bridge {
@@ -155,6 +156,11 @@ fn main() {
             if GLOBAL_CANCEL.load(Ordering::SeqCst) { cm.store(true, Ordering::SeqCst); break; }
             std::thread::sleep(Duration::from_millis(20));
         });
+    }
+
+    if op == "mcp" {
+        mcp::run_stdio_server(&cancel);
+        return;
     }
 
     if op == "serve" {
@@ -521,7 +527,8 @@ fn print_cli_help() {
           ai-audit             AI 资产体检（受保护模型权重/记忆库 vs 可清理缓存）\n  \
           growth-scan / ai-depth / projects-audit / backup-audit / duplicates-plan  存储体检（JSON）\n  \
           ports                探测本地开发 / Agent / MCP 监听端口\n  \
-          tools                并行探测 15 项编程工具版本与管理来源\n\n\
+          tools                并行探测 15 项编程工具版本与管理来源\n  \
+          mcp                  启动只读 MCP (Model Context Protocol) stdio 服务\n\n\
         全局选项:\n  \
           --json               输出标准 NDJSON 机器可读结果\n  \
           --human              以人类可读表格输出\n  \
