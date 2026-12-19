@@ -6,11 +6,12 @@
 
 [下载最新版（Apple Silicon ZIP）](https://github.com/Hanhan758/talos-orbit/releases/latest) · [安装与校验](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
 
-![Orbit 浅色概览，磁盘容量圆环、系统活动与存储体检入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/09-overview-light.png)
+![Orbit v2.5.0 的 AI 生态管家：顶部容量摘要、分类筛选和应用磁贴](docs/screenshots/v2.5.0/ai-ecosystem.png)
 
-本页 19 张截图由 v2.4.1 的 SwiftUI 视图使用示例数据离屏渲染。部分原生控件和材质使用静态兼容样式，路径、项目及读数仅作演示。
+**v2.5.0 界面预览。** 新图由该版本的 SwiftUI 界面用示例数据离屏渲染，未采集个人文件、路径或真实用量。未重拍的图片仍引用 v2.4.1，作为历史参考。
 
-## v2.4.1 有什么变化
+<details>
+<summary>查看 v2.4.1 历史更新</summary>
 
 | 操作 | 新版行为 |
 | --- | --- |
@@ -23,13 +24,15 @@
 
 主程序和内置引擎分别签名并启用强化运行时，安装包不再包含旧密码助手。请先阅读[签名与安装说明](#安装与升级)。
 
+</details>
+
 ## 从存储体检开始
 
 ### 这周哪些目录增长最快？
 
 从概览底部或侧栏打开「存储体检 → 增长趋势」。首次检查建立基准，应用运行时默认每天记录一次常用目录。选择 1 天、7 天或 30 天对比变化。只有一天数据时，页面用圆环显示当天构成。
 
-![增长趋势展示选定范围的总量、采样曲线和每个目录的变化](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/11-growth.png)
+![Orbit v2.5.0 的增长趋势热力块：按目录显示增量与总占用](docs/screenshots/v2.5.0/storage-growth.png)
 
 在「设置 → 保护与操作记录 → 容量历史」中可以暂停记录、清除容量采样或选择保留 7、30、91 个自然日。暂停后仍可手动查看本次统计。清除历史不会移除原文件或会话。自选目录的项目名会用本机密钥生成代号后再保存。
 
@@ -42,7 +45,7 @@
 
 ### AI 会话里，图片和音频占多少？
 
-「AI 资产」按类别展示总体占用，点圆环或图例筛选。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
+「AI 生态管家」按类别汇总应用占用、可清理量和受保护资产，点击磁贴查看明细。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
 
 ![AI 深查用圆环展示图片、音频和其他数据的占比，重复媒体单独显示](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/12-ai-depth.png)
 
@@ -102,9 +105,9 @@
 
 ![深色概览与立体磁盘圆环](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/01-cockpit.png)
 
-#### AI 资产
+#### AI 生态管家
 
-![模型、配置、会话和缓存的分类占用](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/10-ai-assets.png)
+最新版磁贴界面见[首页预览](#talos-orbit)。
 
 #### 端口管理
 
@@ -122,11 +125,11 @@
 
 #### 缓存清理
 
-点选一行即可查看影响。选择「核对所选」并再次确认后，文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
+点击磁贴查看影响，勾选要处理的项目。点击「清理」并确认后，所选文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
 
-![缓存检查器标出需要重新下载的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/08-clean-review.png)
+![Orbit v2.5.0 的缓存清理磁贴：区分已选项目和受保护项目](docs/screenshots/v2.5.0/cache-cleanup.png)
 
-![同一份缓存清单的气泡视图](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/02-clean-bubbles.png)
+![v2.4.1 气泡视图（历史参考）](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/02-clean-bubbles.png)
 
 #### 应用管理与开发工具
 
