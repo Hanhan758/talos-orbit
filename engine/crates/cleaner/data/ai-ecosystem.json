@@ -406,7 +406,7 @@
     "iconSymbol": "sparkles.rectangle.stack",
     "knownSupportDirs": [],
     "rules": [
-      { "ruleId": "ai-gemini-tmp", "relPath": ".gemini/tmp", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Gemini CLI 临时缓存", "plainHint": "运行期临时文件，不影响记忆与配置。" }
+      { "ruleId": "ai-gemini-tmp", "relPath": ".gemini/tmp", "wholeDir": false, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "Gemini CLI 临时缓存", "plainHint": "包含项目级临时目录（已保护 logs.json、checkpoint-* 与 chats/），默认不勾选，请确认后清理。" }
     ]
   },
   {
@@ -429,7 +429,7 @@
     "knownSupportDirs": [],
     "rules": [
       { "ruleId": "ai-qwen-code-logs", "relPath": ".qwen/logs", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qwen Code 运行日志", "plainHint": "终端助手诊断日志，不影响配置与历史。" },
-      { "ruleId": "ai-qwen-code-tmp", "relPath": ".qwen/tmp", "wholeDir": false, "tier": "safeCache", "legacyCategory": "可清理 AI 缓存", "title": "Qwen Code 临时缓存", "plainHint": "运行期临时文件，可放心清理。" }
+      { "ruleId": "ai-qwen-code-tmp", "relPath": ".qwen/tmp", "wholeDir": false, "tier": "reviewSlim", "legacyCategory": "可清理 AI 缓存", "title": "Qwen Code 临时缓存", "plainHint": "包含项目级临时目录（已保护 logs.json、checkpoint-* 与 chats/），默认不勾选，请确认后清理。" }
     ]
   },
   {

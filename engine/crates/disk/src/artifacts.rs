@@ -463,7 +463,13 @@ mod tests {
         let c = Arc::new(AtomicBool::new(false));
         let rows = scan_build_artifacts(t.path(), &[base.to_string_lossy().to_string()], &c);
         assert_eq!(rows.len(), 1);
-        assert!(revalidate(&rows[0], t.path(), &[], &c));
+        let ok = revalidate(&rows[0], t.path(), &[], &c);
+        assert!(
+            ok,
+            "revalidate failed unexpectedly: item={:?} verify_snap={:?}",
+            rows[0],
+            rows[0].snapshot.as_ref().map(verify_snapshot)
+        );
         fs::rename(src, base.join("changed.py")).unwrap();
         assert!(!revalidate(&rows[0], t.path(), &[], &c));
     }

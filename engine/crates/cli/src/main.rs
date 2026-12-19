@@ -119,11 +119,19 @@ fn open_sec() -> Result<(PlanStore, MutationGate, PathBuf, Vec<u8>), String> {
     ))
 }
 
-fn main() {
+fn install_signal_handlers() {
     unsafe {
-        libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = handle_signal as *const () as libc::sighandler_t;
+        libc::sigemptyset(&mut sa.sa_mask);
+        // 明确不设置 SA_RESTART，确保阻塞读 stdin 的 serve / mcp 收到信号后能被 EINTR 打断退出
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &sa, std::ptr::null_mut());
     }
+}
+
+fn main() {
     let args: Vec<String> = std::env::args().collect();
     let invoked_as_orbit = args
         .first()
@@ -151,6 +159,7 @@ fn main() {
             | "ai-assets-audit" | "updates-plan" | "execute" | "clean" | "orphans" | "ai-audit"
     );
     if needs_signal_bridge {
+        install_signal_handlers();
         let cm = Arc::clone(&cancel);
         std::thread::spawn(move || loop {
             if GLOBAL_CANCEL.load(Ordering::SeqCst) { cm.store(true, Ordering::SeqCst); break; }
@@ -165,12 +174,25 @@ fn main() {
 
     if op == "serve" {
         // 常驻 JSON-RPC NDJSON 守护模式：复用内核 StatusSampler 与 rayon 线程池，消除 fork/exec 与 AMFI 开销
-        use std::io::BufRead;
         let mut sampler = talos_monitor::StatusSampler::new();
         let mut first_status = true;
         let stdin = io::stdin();
-        for line in stdin.lock().lines().map_while(Result::ok) {
-            if cancel.load(Ordering::SeqCst) { break; }
+        let mut reader = stdin.lock();
+        while !cancel.load(Ordering::SeqCst) {
+            let line = match read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES) {
+                BoundedLine::Eof => break,
+                BoundedLine::TooLong => {
+                    let e = EngineResponse::failure("request", None, "BAD_REQUEST", "请求超出大小上限。", false);
+                    if writeln!(io::stdout().lock(), "{}", serde_json::to_string(&e).unwrap()).is_err() { break }
+                    continue
+                }
+                BoundedLine::InvalidUtf8 => {
+                    let e = EngineResponse::failure("request", None, "BAD_REQUEST", "请求编码无效，须为 UTF-8。", false);
+                    if writeln!(io::stdout().lock(), "{}", serde_json::to_string(&e).unwrap()).is_err() { break }
+                    continue
+                }
+                BoundedLine::Line(s) => s,
+            };
             let trimmed = line.trim();
             if trimmed.is_empty() { continue; }
             let req: Value = match serde_json::from_str(trimmed) {
@@ -202,7 +224,18 @@ fn main() {
         return;
     }
 
-    let payload: Value = if unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
+    // CLI 友好别名对外宣称只读（llms.txt / SKILL.md），统一走零落盘通道：
+    // 不创建密钥、不写 plans/、不返回 planId / stopToken。GUI 始终使用 clean-plan 等规范操作名。
+    let readonly_alias = match op.as_str() {
+        "clean" => Some("clean-preview"),
+        "orphans" => Some("orphans-preview"),
+        "ai-audit" => Some("ai-assets-audit"),
+        "ports" => Some("dev-ports"),
+        "tools" => Some("dev-tools"),
+        _ => None,
+    };
+    let skip_stdin = readonly_alias.is_some() || op == "status";
+    let payload: Value = if skip_stdin || unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
         json!({})
     } else {
         let mut s = String::new();
@@ -233,16 +266,116 @@ fn main() {
         return;
     }
 
-    let mapped_op = match op.as_str() {
-        "clean" => "clean-plan",
-        "orphans" => "orphans-plan",
-        "ai-audit" => "ai-assets-audit",
-        "ports" => "dev-ports",
-        "tools" => "dev-tools",
-        other => other,
+    let resp = match readonly_alias {
+        Some(ro) => dispatch_readonly(ro, &job_id, &cancel),
+        None => dispatch(&op, &job_id, &payload, &cancel),
     };
+    println!("{}", serde_json::to_string(&resp).unwrap());
+}
 
-    println!("{}", serde_json::to_string(&dispatch(mapped_op, &job_id, &payload, &cancel)).unwrap());
+pub(crate) const MAX_REQUEST_LINE_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) enum BoundedLine {
+    Line(String),
+    TooLong,
+    InvalidUtf8,
+    Eof,
+}
+
+/// 按上限读取单行 NDJSON/JSON-RPC 输入；超限时排空当前行直至换行，防止无界内存分配。
+pub(crate) fn read_bounded_line(reader: &mut impl io::BufRead, limit: usize) -> BoundedLine {
+    let mut buf = Vec::new();
+    let mut too_long = false;
+    loop {
+        let avail = match reader.fill_buf() {
+            Ok([]) => {
+                if buf.is_empty() && !too_long {
+                    return BoundedLine::Eof;
+                }
+                break;
+            }
+            Ok(chunk) => chunk,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                if GLOBAL_CANCEL.load(Ordering::SeqCst) {
+                    return BoundedLine::Eof;
+                }
+                continue;
+            }
+            Err(_) => return BoundedLine::Eof,
+        };
+        if let Some(pos) = avail.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !too_long {
+                if buf.len() + pos <= limit {
+                    buf.extend_from_slice(&avail[..pos]);
+                } else {
+                    too_long = true;
+                }
+            }
+            reader.consume(take);
+            break;
+        }
+        let n = avail.len();
+        if !too_long {
+            if buf.len() + n <= limit {
+                buf.extend_from_slice(avail);
+            } else {
+                too_long = true;
+                buf.clear();
+            }
+        }
+        reader.consume(n);
+    }
+    if too_long {
+        return BoundedLine::TooLong;
+    }
+    if buf.ends_with(b"\r") {
+        buf.pop();
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => BoundedLine::Line(s),
+        Err(_) => BoundedLine::InvalidUtf8,
+    }
+}
+
+/// 严格零落盘只读分发（仅供 MCP 等外部只读宿主使用）：绝不创建密钥、不写入 plans/、不返回 planId 或 stopToken。
+pub(crate) fn dispatch_readonly(op: &str, job_id: &str, cancel: &Arc<AtomicBool>) -> EngineResponse<Value> {
+    let ok = |v: Value| EngineResponse::success(op, Some(job_id.into()), v);
+    let err = |code: &str, msg: String| EngineResponse::failure(op, Some(job_id.into()), code, msg, false);
+    let home = home_dir();
+    let cfg = match read_settings(&settings_path()) {
+        Ok(c) => c,
+        Err(_) if matches!(op, "status" | "dev-ports" | "ai-depth" | "dev-tools") => UserSettings::default(),
+        Err(e) => return err("PROTECTION_SETTINGS", e),
+    };
+    match op {
+        "status" => ok(json!(talos_monitor::StatusSampler::new().sample(true))),
+        "ai-assets-audit" => ok(json!(talos_cleaner::audit_ai_assets_with_protected(&home, &cfg.custom_protected_paths, cancel))),
+        "ai-depth" => ok(ai_depth::scan(&home, cancel)),
+        "clean-preview" => {
+            let items = talos_cleaner::scan_clean_candidates_with_protected(&home, &cfg.custom_protected_paths, cancel);
+            let total_bytes: u64 = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
+            ok(json!({
+                "readOnly": true,
+                "items": items,
+                "totalBytes": total_bytes,
+                "warnings": ["严格白名单只读预览：未创建可执行计划；正式清理请在 TALOS Orbit 图形界面确认。"],
+            }))
+        }
+        "orphans-preview" => {
+            let items = talos_apps::scan_orphan_remnants(&home, &cfg.custom_protected_paths, cancel);
+            let total_bytes: u64 = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
+            ok(json!({
+                "readOnly": true,
+                "items": items,
+                "totalBytes": total_bytes,
+                "warnings": ["仅识别未匹配到已安装应用的反向域名残留（只读预览，未创建可执行计划）。"],
+            }))
+        }
+        "dev-ports" => ok(json!({ "ports": talos_runtime::list_listening_dev_ports() })),
+        "dev-tools" => ok(json!({ "tools": talos_apps::list_dev_tools(&home, cancel) })),
+        other => err("UNKNOWN_OP", format!("不支持的只读操作：{other}")),
+    }
 }
 
 fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> EngineResponse<Value> {
@@ -415,7 +548,10 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
         Ok(j) => j, Err(e) => { return refuse(lease,"JOURNAL_INIT", e.to_string()); }
     };
 
+    #[cfg(any(test, feature = "sandbox-trash"))]
     let sandbox_trash = env_or_legacy("TALOS_ORBIT_SANDBOX_TRASH", "TALOS_CARE_SANDBOX_TRASH").ok().map(PathBuf::from);
+    #[cfg(not(any(test, feature = "sandbox-trash")))]
+    let sandbox_trash: Option<PathBuf> = None;
     let (total, mut seq, mut results, mut was_cancelled) = (targets.len() as u64, 0u64, Vec::with_capacity(targets.len()), false);
 
     let mut settled = true;
@@ -541,7 +677,14 @@ fn print_cli_help() {
 
 fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool {
     let home = home_dir();
-    let cfg = match read_settings(&settings_path()) { Ok(c)=>c,Err(e)=>{eprintln!("{e}");return true} };
+    let cfg = match read_settings(&settings_path()) {
+        Ok(c) => c,
+        Err(_) if matches!(op, "status" | "ports" | "dev-ports" | "tools" | "dev-tools") => UserSettings::default(),
+        Err(e) => {
+            eprintln!("{e}");
+            return true;
+        }
+    };
     match op {
         "status" => {
             let s = talos_monitor::StatusSampler::new().sample(true);
@@ -561,7 +704,7 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
         }
         "clean" | "clean-plan" => {
             let items = talos_cleaner::scan_clean_candidates_with_protected(&home, &cfg.custom_protected_paths, cancel);
-            let total: u64 = items.iter().map(|i| i.bytes).sum();
+            let total: u64 = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
             println!("TALOS Orbit 空间清理预览（只读 · 严守 AI 资产黑名单）");
             println!("共发现 {} 项，可安全释放 {}（前 15 项）：", items.len(), fmt_bytes(total));
             for item in items.iter().take(15) {
@@ -574,9 +717,9 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
         }
         "orphans" | "orphans-plan" => {
             let items = talos_apps::scan_orphan_remnants(&home, &cfg.custom_protected_paths, cancel);
-            let total: u64 = items.iter().map(|i| i.bytes).sum();
+            let total: u64 = items.iter().filter(|i| !i.protected).map(|i| i.bytes).sum();
             println!("TALOS Orbit 孤立残留扫描预览（只读）");
-            println!("共发现 {} 项孤立残留，合计 {}：", items.len(), fmt_bytes(total));
+            println!("共发现 {} 项孤立残留，未受保护部分合计 {}：", items.len(), fmt_bytes(total));
             for item in items.iter().take(15) {
                 println!("  {:>9}  [{}] {}", fmt_bytes(item.bytes), item.category, item.title);
             }

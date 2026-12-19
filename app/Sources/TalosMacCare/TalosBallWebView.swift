@@ -15,17 +15,19 @@ struct TalosBallWebView: NSViewRepresentable {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
 
-        // 在页面脚本执行前注入启动配置，确保 TalosBallRuntime 立即激活原生 RAF 渲染循环
+        // 在页面脚本执行前注入启动配置，使用 JSON 序列化避免参数拼接注入
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let bootJS = """
-        window.__talosBallConfiguration = {
-            visible: \(active ? "true" : "false"),
-            reduced: \(reduced ? "true" : "false"),
-            emotion: "\(emotion)"
-        };
-        """
-        let script = WKUserScript(source: bootJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        config.userContentController.addUserScript(script)
+        let bootConfig: [String: Any] = [
+            "visible": active,
+            "reduced": reduced,
+            "emotion": emotion,
+        ]
+        if let jsonData = try? JSONSerialization.data(withJSONObject: bootConfig),
+           let jsonString = String(data: jsonData, encoding: .utf8) {
+            let bootJS = "window.__talosBallConfiguration = \(jsonString);"
+            let script = WKUserScript(source: bootJS, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            config.userContentController.addUserScript(script)
+        }
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.setValue(false, forKey: "drawsBackground")
@@ -44,12 +46,31 @@ struct TalosBallWebView: NSViewRepresentable {
         let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if context.coordinator.emotion != emotion {
             context.coordinator.emotion = emotion
-            webView.evaluateJavaScript("window.__talosBallHost && window.__talosBallHost.setEmotion('\(emotion)');", completionHandler: nil)
+            webView.callAsyncJavaScript(
+                "window.__talosBallHost && window.__talosBallHost.setEmotion(emotion);",
+                arguments: ["emotion": emotion],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
         }
         if context.coordinator.active != active {
             context.coordinator.active = active
-            webView.evaluateJavaScript("window.__talosBallHost && window.__talosBallHost.setPresentation(\(active ? "true" : "false"), \(reduced ? "true" : "false"));", completionHandler: nil)
+            webView.callAsyncJavaScript(
+                "window.__talosBallHost && window.__talosBallHost.setPresentation(active, reduced);",
+                arguments: ["active": active, "reduced": reduced],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
         }
+    }
+
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.evaluateJavaScript("window.__talosBallHost && window.__talosBallHost.destroy();", completionHandler: nil)
+        webView.stopLoading()
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeAllUserScripts()
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
@@ -71,11 +92,17 @@ struct TalosBallWebView: NSViewRepresentable {
             let reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
             let js = """
             if (window.__talosBallHost) {
-                window.__talosBallHost.setPresentation(\(active ? "true" : "false"), \(reduced ? "true" : "false"));
-                window.__talosBallHost.setEmotion('\(emotion)');
+                window.__talosBallHost.setPresentation(active, reduced);
+                window.__talosBallHost.setEmotion(emotion);
             }
             """
-            webView.evaluateJavaScript(js, completionHandler: nil)
+            webView.callAsyncJavaScript(
+                js,
+                arguments: ["active": active, "reduced": reduced, "emotion": emotion],
+                in: nil,
+                in: .page,
+                completionHandler: nil
+            )
         }
     }
 

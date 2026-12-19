@@ -672,10 +672,9 @@ pub fn scan(home: &Path, cancel: &Arc<AtomicBool>) -> Value {
         || home.parent().is_none()
         || home.components().any(|c| c == Component::ParentDir)
         || home.ancestors().any(|p| {
-            (p != Path::new("/private") && p.file_name().is_some_and(|n| blocked(&n.to_string_lossy())))
-                || (p != Path::new("/tmp")
-                    && p != Path::new("/var")
-                    && fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink()))
+            p != Path::new("/tmp")
+                && p != Path::new("/var")
+                && fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink())
         })
     {
         return json!({"items":[],"notes":["无法安全定位用户目录。"],"cancelled":false});
@@ -889,6 +888,16 @@ mod tests {
         assert_eq!(row["bytes"], 0);
         assert_eq!(row["level"], "protected");
         assert!(row["metrics"].as_object().unwrap().values().all(|n| n.as_u64() == Some(0)));
+    }
+    #[test]
+    fn allows_home_path_containing_substring_like_secretary() {
+        let base = home();
+        let h = base.join("secretary");
+        put(h.join(".codex/thread_history_1.sqlite"), b"opaque");
+        let report = scan(&h, &Arc::new(AtomicBool::new(false)));
+        let rows = report["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        assert!(!report["notes"].to_string().contains("无法安全定位用户目录"));
     }
     #[test]
     fn invalid_indexes_do_not_produce_attribution() {

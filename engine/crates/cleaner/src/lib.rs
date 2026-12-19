@@ -97,11 +97,15 @@ pub fn is_user_protected_path(path: &Path, custom_protected: &[String]) -> bool 
     protection::custom_matches(path, custom_protected)
 }
 
-/// 专用规则优先。相同路径只收一次，通用规则不再把子项的父目录整包列入。
+fn path_key(path: &Path) -> PathBuf {
+    PathBuf::from(path.to_string_lossy().to_lowercase())
+}
+
+/// 专用规则优先。按不区分大小写（APFS 语义）去重，通用规则不再把子项的父目录整包列入。
 fn push_candidate(jobs: &mut Vec<CleanJob>, seen: &mut HashSet<PathBuf>, job: CleanJob) {
-    let p = &job.path;
-    if seen.contains(p) || seen.iter().any(|q| q.starts_with(p) || p.starts_with(q)) { return; }
-    seen.insert(p.clone());
+    let key = path_key(&job.path);
+    if seen.contains(&key) || seen.iter().any(|q| q.starts_with(&key) || key.starts_with(q)) { return; }
+    seen.insert(key);
     jobs.push(job);
 }
 
@@ -221,10 +225,13 @@ pub fn scan_clean_candidates_with_protected(
                 let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 if id == "user-caches" && name.starts_with("com.apple.") { continue; }
                 // 专用规则命中 Chrome 时保留 Google 目录的其他同级缓存，避免父级吞掉例外。
-                if id == "user-caches" && child.is_dir() && seen.iter().any(|q| q != &child && q.starts_with(&child)) {
+                let child_key = path_key(&child);
+                if id == "user-caches" && child.is_dir() && seen.iter().any(|q| q != &child_key && q.starts_with(&child_key)) {
                     if let Ok(children) = fs::read_dir(&child) {
                         for next in children.flatten() {
                             let part = next.path();
+                            if protection::reason(&part, home_root, custom_protected).is_some() { continue; }
+                            if fs::symlink_metadata(&part).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
                             let label = format!("{title} · {name}/{}", next.file_name().to_string_lossy());
                             push_candidate(&mut jobs, &mut seen, CleanJob {
                                 path: part,
@@ -306,11 +313,78 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
 
     let mut measured: Vec<MeasuredRule> = static_tasks
         .par_iter()
-        .filter_map(|&(app, rule)| {
-            if cancelled.load(Ordering::Relaxed) { return None; }
+        .flat_map_iter(|&(app, rule)| -> Vec<MeasuredRule> {
+            if cancelled.load(Ordering::Relaxed) { return Vec::new(); }
             let p = home_root.join(&rule.rel_path);
-            if protection::no_scan(&p) || talos_security::fs_guard::canonical_no_symlink(p.to_str()?).is_err() {
-                return None;
+            if protection::no_scan(&p) || talos_security::fs_guard::canonical_no_symlink(p.to_str().unwrap_or("")).is_err() {
+                return Vec::new();
+            }
+            let mk_rule = |id: String, name: String, bytes: u64, protected: bool, tier: SafetyTier, cat: String, note: String| MeasuredRule {
+                app_id: app.app_id.clone(),
+                display_name: app.display_name.clone(),
+                vendor: app.vendor.clone(),
+                ai_category: app.category,
+                icon_symbol: app.icon_symbol.clone(),
+                is_heuristic: false,
+                tier,
+                entry: AiAssetEntry {
+                    id,
+                    name,
+                    category: cat,
+                    path: p.to_string_lossy().into_owned(),
+                    bytes,
+                    protected,
+                    note,
+                    app_id: Some(app.app_id.clone()),
+                    safety_tier: Some(tier),
+                    ai_category: Some(app.category),
+                },
+            };
+            // 与 clean-plan 共用同一展开口径：whole_dir=false 时逐子项核定，避免单个受保护子项掩盖可清理缓存。
+            if !rule.tier.is_protected() && !rule.whole_dir {
+                let Ok(rd) = fs::read_dir(&p) else { return Vec::new(); };
+                let mut cleanable_bytes = 0u64;
+                let mut protected_bytes = 0u64;
+                let mut last_reason: Option<String> = None;
+                for entry in rd.flatten() {
+                    if cancelled.load(Ordering::Relaxed) { return Vec::new(); }
+                    let child = entry.path();
+                    if protection::no_scan(&child) { continue; }
+                    if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
+                    match protection::cleanable_bytes(&child, home_root, custom_protected, cancelled) {
+                        Ok(b) => cleanable_bytes = cleanable_bytes.saturating_add(b),
+                        Err(reason) => {
+                            protected_bytes = protected_bytes.saturating_add(measure_bytes(&child, cancelled));
+                            last_reason.get_or_insert(reason);
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                if cleanable_bytes > 0 {
+                    out.push(mk_rule(
+                        rule.rule_id.clone(),
+                        rule.title.clone(),
+                        cleanable_bytes,
+                        false,
+                        rule.tier,
+                        rule.legacy_category.clone(),
+                        rule.plain_hint.clone(),
+                    ));
+                }
+                if protected_bytes > 0 {
+                    let pid = if cleanable_bytes > 0 { format!("{}-protected", rule.rule_id) } else { rule.rule_id.clone() };
+                    let pname = if cleanable_bytes > 0 { format!("{}（受保护子项）", rule.title) } else { rule.title.clone() };
+                    out.push(mk_rule(
+                        pid,
+                        pname,
+                        protected_bytes,
+                        true,
+                        SafetyTier::ProtectedAsset,
+                        "受保护目录".into(),
+                        last_reason.unwrap_or_else(|| rule.plain_hint.clone()),
+                    ));
+                }
+                return out;
             }
             let (bytes, extra) = if rule.tier.is_protected() {
                 (measure_bytes(&p, cancelled), None)
@@ -320,30 +394,18 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
                     Err(reason) => (measure_bytes(&p, cancelled), Some(reason)),
                 }
             };
-            if bytes == 0 { return None; }
+            if bytes == 0 { return Vec::new(); }
             let effective_protected = rule.tier.is_protected() || extra.is_some();
             let effective_tier = if effective_protected { SafetyTier::ProtectedAsset } else { rule.tier };
-            Some(MeasuredRule {
-                app_id: app.app_id.clone(),
-                display_name: app.display_name.clone(),
-                vendor: app.vendor.clone(),
-                ai_category: app.category,
-                icon_symbol: app.icon_symbol.clone(),
-                is_heuristic: false,
-                tier: effective_tier,
-                entry: AiAssetEntry {
-                    id: rule.rule_id.clone(),
-                    name: rule.title.clone(),
-                    category: if extra.is_some() { "受保护目录".into() } else { rule.legacy_category.clone() },
-                    path: p.to_string_lossy().into_owned(),
-                    bytes,
-                    protected: effective_protected,
-                    note: extra.unwrap_or_else(|| rule.plain_hint.clone()),
-                    app_id: Some(app.app_id.clone()),
-                    safety_tier: Some(effective_tier),
-                    ai_category: Some(app.category),
-                },
-            })
+            vec![mk_rule(
+                rule.rule_id.clone(),
+                rule.title.clone(),
+                bytes,
+                effective_protected,
+                effective_tier,
+                if extra.is_some() { "受保护目录".into() } else { rule.legacy_category.clone() },
+                extra.unwrap_or_else(|| rule.plain_hint.clone()),
+            )]
         })
         .collect();
 
@@ -720,5 +782,88 @@ mod tests {
         assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("WorkBuddy/Cache")));
         assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("MyNext-AI/Cache")));
         assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("Local Storage")));
+    }
+
+    #[test]
+    fn whole_dir_false_matches_between_clean_plan_and_ai_audit() {
+        let h = tempdir().unwrap();
+        let logs = h.path().join("Library/Application Support/Doubao/logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join("safe_child.bin"), vec![1u8; 8192]).unwrap();
+        let mut sqlite = b"SQLite format 3\0".to_vec();
+        sqlite.extend(vec![2u8; 4096]);
+        fs::write(logs.join("protected.db"), sqlite).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let clean = scan_clean_candidates(h.path(), &cancel);
+        let clean_doubao: u64 = clean
+            .iter()
+            .filter(|i| i.metadata["ruleId"] == "ai-doubao-logs" && !i.protected)
+            .map(|i| i.bytes)
+            .sum();
+
+        let audit = audit_ai_assets(h.path(), &cancel);
+        let audit_clean = audit
+            .items
+            .iter()
+            .filter(|i| i.id == "ai-doubao-logs" && !i.protected)
+            .map(|i| i.bytes)
+            .sum::<u64>();
+        let audit_prot = audit
+            .items
+            .iter()
+            .filter(|i| i.id == "ai-doubao-logs-protected" && i.protected)
+            .map(|i| i.bytes)
+            .sum::<u64>();
+
+        assert!(clean_doubao > 0);
+        assert_eq!(clean_doubao, audit_clean);
+        assert!(audit_prot > 0);
+    }
+
+    #[test]
+    fn gemini_and_qwen_tmp_rules_are_review_slim_and_protect_chat_assets() {
+        let h = tempdir().unwrap();
+        let g_safe = h.path().join(".gemini/tmp/safe-only");
+        let g_logs = h.path().join(".gemini/tmp/with-logs");
+        let q_ckpt = h.path().join(".qwen/tmp/with-ckpt");
+        let g_chats = h.path().join(".gemini/tmp/with-chats/chats");
+        for d in [&g_safe, &g_logs, &q_ckpt, &g_chats] {
+            fs::create_dir_all(d).unwrap();
+        }
+        fs::write(g_safe.join("scratch.bin"), vec![1u8; 4096]).unwrap();
+        fs::write(g_logs.join("logs.json"), b"[]").unwrap();
+        fs::write(q_ckpt.join("checkpoint-save1.json"), b"{}").unwrap();
+        fs::write(g_chats.join("chat.json"), b"{}").unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let clean = scan_clean_candidates(h.path(), &cancel);
+        let safe_item = clean.iter().find(|i| i.path.as_deref().unwrap_or("").ends_with("safe-only"));
+        assert!(safe_item.is_some());
+        assert!(!safe_item.unwrap().selected_by_default);
+        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("with-logs")));
+        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("with-ckpt")));
+        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("with-chats")));
+    }
+
+    #[test]
+    fn push_candidate_deduplicates_case_insensitively() {
+        let mut jobs = Vec::new();
+        let mut seen = HashSet::new();
+        let mk = |p: &str| CleanJob {
+            path: PathBuf::from(p),
+            full_title: "t".into(),
+            rule_id: "r".into(),
+            group: "g",
+            category: "c",
+            reason: "reason".into(),
+            default_selected: false,
+            metadata: json!({}),
+        };
+        push_candidate(&mut jobs, &mut seen, mk("/tmp/Library/Caches/Yarn"));
+        push_candidate(&mut jobs, &mut seen, mk("/tmp/Library/Caches/yarn"));
+        push_candidate(&mut jobs, &mut seen, mk("/tmp/library/caches/yarn/sub"));
+        push_candidate(&mut jobs, &mut seen, mk("/tmp/library/caches"));
+        assert_eq!(jobs.len(), 1);
     }
 }

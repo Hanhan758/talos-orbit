@@ -22,5 +22,9 @@ sha2.workspace = true
 hex.workspace = true
 time.workspace = true
 
+[features]
+default = []
+sandbox-trash = []
+
 [dev-dependencies]
 tempfile.workspace = true

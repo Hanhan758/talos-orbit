@@ -2,9 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 use std::process::Command;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
 use talos_protocol::now_iso8601;
+use talos_security::supervisor::{SupervisedOutput, run_supervised};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,7 +136,10 @@ impl StatusSampler {
         sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .with_exe(UpdateKind::OnlyIfNotSet),
         );
         Self {
             sys,
@@ -151,7 +156,8 @@ impl StatusSampler {
     pub fn sample(&mut self, ensure_delta_window: bool) -> SystemStatusSnapshot {
         // 电池健康/循环/电量变化极慢，20 秒内复用缓存减少 ioreg fork；GPU 每次并行刷新
         let fresh_battery = self.cached_battery.as_ref().and_then(|(t, b)| (t.elapsed() < Duration::from_secs(20)).then(|| b.clone()));
-        let (battery, gpu) = std::thread::scope(|s| {
+        let mut warnings = Vec::new();
+        let (battery, battery_ok, gpu) = std::thread::scope(|s| {
             let b = fresh_battery.is_none().then(|| s.spawn(sample_macos_battery));
             let g = s.spawn(sample_macos_gpu);
             if ensure_delta_window {
@@ -160,13 +166,31 @@ impl StatusSampler {
                     std::thread::sleep(min_gap - self.last_sample_at.elapsed());
                 }
             }
-            let bat = match b {
-                Some(handle) => handle.join().unwrap(),
-                None => fresh_battery.unwrap(),
+            let (bat, bat_ok) = match b {
+                Some(handle) => match handle.join() {
+                    Ok(v) => (v, true),
+                    Err(_) => {
+                        warnings.push("电池状态采集线程异常，已回退为空值。".into());
+                        (empty_battery(), false)
+                    }
+                },
+                None => (fresh_battery.unwrap_or_else(empty_battery), true),
             };
-            (bat, g.join().unwrap())
+            let gpu = match g.join() {
+                Ok(v) => v,
+                Err(_) => {
+                    warnings.push("GPU 状态采集线程异常，已回退为空值。".into());
+                    empty_gpu()
+                }
+            };
+            (bat, bat_ok, gpu)
         });
-        if self.cached_battery.as_ref().is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(20)) {
+        if battery_ok
+            && self
+                .cached_battery
+                .as_ref()
+                .is_none_or(|(t, _)| t.elapsed() >= Duration::from_secs(20))
+        {
             self.cached_battery = Some((Instant::now(), battery.clone()));
         }
 
@@ -176,7 +200,10 @@ impl StatusSampler {
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::All,
             true,
-            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .with_exe(UpdateKind::OnlyIfNotSet),
         );
         self.networks.refresh(true);
         self.disks.refresh(true);
@@ -259,7 +286,7 @@ impl StatusSampler {
             top_cpu_processes,
             top_memory_processes,
             high_cpu_alert: self.high_cpu_streak >= 2 || cpu_usage >= 90.0,
-            warnings: Vec::new(),
+            warnings,
         }
     }
 }
@@ -278,14 +305,47 @@ where
 
 fn r1(v: f32) -> f32 { (v * 10.0).round() / 10.0 }
 
+fn empty_battery() -> BatteryMetric {
+    BatteryMetric {
+        present: false,
+        level_percent: None,
+        is_charging: None,
+        external_connected: None,
+        cycle_count: None,
+        health_percent: None,
+        design_capacity_mah: None,
+        max_capacity_mah: None,
+        temperature_celsius: None,
+        time_remaining_mins: None,
+    }
+}
+
+fn empty_gpu() -> GpuMetric {
+    GpuMetric {
+        model: None,
+        utilization_percent: None,
+        renderer_percent: None,
+    }
+}
+
+// 为 ioreg 增加有界超时与进程组结算，避免硬件枚举异常拖死采集循环。
+fn run_ioreg(args: &[&str], timeout: Duration) -> Option<String> {
+    let mut cmd = Command::new("/usr/sbin/ioreg");
+    cmd.args(args);
+    let cancel = AtomicBool::new(false);
+    match run_supervised(&mut cmd, timeout, &cancel) {
+        Ok(SupervisedOutput::Finished(out)) if out.status.success() => {
+            Some(String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+        _ => None,
+    }
+}
+
 fn sample_macos_battery() -> BatteryMetric {
-    let empty = BatteryMetric {
-        present: false, level_percent: None, is_charging: None, external_connected: None,
-        cycle_count: None, health_percent: None, design_capacity_mah: None, max_capacity_mah: None,
-        temperature_celsius: None, time_remaining_mins: None,
+    let empty = empty_battery();
+    let Some(t) = run_ioreg(&["-rn", "AppleSmartBattery"], Duration::from_secs(3)) else {
+        return empty;
     };
-    let Ok(out) = Command::new("/usr/sbin/ioreg").args(["-rn", "AppleSmartBattery"]).output() else { return empty };
-    let t = String::from_utf8_lossy(&out.stdout);
     if !t.contains("AppleSmartBattery") { return empty; }
     let (cur, maxp, rawm, des) = (kv_u64(&t, "\"CurrentCapacity\" ="), kv_u64(&t, "\"MaxCapacity\" ="), kv_u64(&t, "\"AppleRawMaxCapacity\" ="), kv_u64(&t, "\"DesignCapacity\" ="));
     let temp = kv_u64(&t, "\"Temperature\" =").and_then(|v| {
@@ -307,10 +367,12 @@ fn sample_macos_battery() -> BatteryMetric {
 }
 
 fn sample_macos_gpu() -> GpuMetric {
-    let Ok(out) = Command::new("/usr/sbin/ioreg").args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"]).output() else {
-        return GpuMetric { model: None, utilization_percent: None, renderer_percent: None };
+    let Some(t) = run_ioreg(
+        &["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"],
+        Duration::from_secs(3),
+    ) else {
+        return empty_gpu();
     };
-    let t = String::from_utf8_lossy(&out.stdout);
     GpuMetric {
         model: t.lines().find_map(|l| l.trim().strip_prefix("\"model\" =").map(|r| r.trim().trim_matches('"').to_string())),
         utilization_percent: inline_u64(&t, "\"Device Utilization %\"=").map(|v| v as f32),
@@ -330,5 +392,12 @@ mod tests {
         let snap = StatusSampler::new().sample(true);
         assert!(snap.cpu.logical_cores >= 1 && snap.memory.total_bytes > 0 && snap.disk.total_bytes > 0);
         assert!(!snap.top_memory_processes.is_empty() && !snap.top_cpu_processes.is_empty());
+        assert!(
+            snap.top_memory_processes
+                .iter()
+                .chain(&snap.top_cpu_processes)
+                .any(|p| p.exe_path.is_some()),
+            "expected at least one process with exe_path populated"
+        );
     }
 }

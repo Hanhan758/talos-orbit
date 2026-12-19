@@ -2,7 +2,12 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OUT_DIR="${1:-${TMPDIR:-/tmp}/talos-orbit-dist}"
+# 未显式传参时每次新建独立目录，避免第二次运行撞上已存在的 .app。
+if [[ $# -ge 1 && -n "$1" ]]; then
+    OUT_DIR="$1"
+else
+    OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/talos-orbit-dist.XXXXXX")"
+fi
 APP_BUNDLE="${OUT_DIR}/TALOS Orbit.app"
 
 CARGO_OUT="${CARGO_TARGET_DIR:-${ROOT_DIR}/engine/target}"
@@ -57,8 +62,8 @@ for binary in "${ENGINE_BIN}" "${APP_BUNDLE}"; do
     codesign -dvv "${binary}" 2>&1 | grep -E 'flags=.*runtime' >/dev/null
 done
 
-echo "==> 5. 校验包体结构（确认零 Python/Bash/Go 残留）"
-if find "${APP_BUNDLE}" -type f \( -name "*.py" -o -name "*.sh" \) | grep -q .; then
+echo "==> 5. 校验包体结构（确认零 Python/Shell/Go 源码残留）"
+if find "${APP_BUNDLE}" -type f \( -name "*.py" -o -name "*.sh" -o -name "*.bash" -o -name "*.go" \) | grep -q .; then
     echo "ERROR: 检测到脚本残留！" >&2
     exit 1
 fi

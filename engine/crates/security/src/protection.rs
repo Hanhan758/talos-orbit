@@ -61,6 +61,26 @@ fn entry_reason(path: &Path) -> Option<&'static str> {
             .and_then(Path::file_name)
             .is_some_and(|s| s.eq_ignore_ascii_case(want))
     };
+    let in_cli_tmp = {
+        let mut saw_tmp = false;
+        path.ancestors().skip(1).any(|a| {
+            let Some(an) = a.file_name().and_then(|s| s.to_str()) else {
+                return false;
+            };
+            if an.eq_ignore_ascii_case("tmp") {
+                saw_tmp = true;
+                false
+            } else {
+                saw_tmp && (an.eq_ignore_ascii_case(".gemini") || an.eq_ignore_ascii_case(".qwen"))
+            }
+        })
+    };
+    if in_cli_tmp
+        && (matches!(n, "logs.json" | "chats")
+            || (n.starts_with("checkpoint-") && n.ends_with(".json")))
+    {
+        return Some(ASSET);
+    }
     if matches!(
         n,
         "noos"
@@ -247,6 +267,8 @@ fn builtin(path: &Path, home: &Path, app_bundle: bool) -> Option<&'static str> {
         || p.starts_with("/sbin")
         || p.starts_with("/usr/bin")
         || p.starts_with("/usr/sbin")
+        || p.starts_with("/usr/local")
+        || p.starts_with("/opt/homebrew")
         || p.starts_with("/private/etc")
         || p.starts_with("/etc")
         || p.strip_prefix(&h).is_ok_and(|r| {
@@ -501,6 +523,28 @@ mod tests {
                 !builtin_matches(&home.join(name), home),
                 "overprotected {name}"
             );
+        }
+        for abs in [
+            "/usr/local/bin/node",
+            "/usr/local/lib/foo",
+            "/opt/homebrew/Cellar/git",
+            "/opt/homebrew/bin/brew",
+        ] {
+            assert!(builtin_matches(Path::new(abs), home), "missed {abs}");
+        }
+        for abs in ["/usr/localfoo/bar", "/opt/homebrew-other/bin"] {
+            assert!(!builtin_matches(Path::new(abs), home), "overprotected {abs}");
+        }
+        for name in [
+            ".gemini/tmp/proj/logs.json",
+            ".gemini/tmp/proj/checkpoint-demo.json",
+            ".gemini/tmp/proj/chats",
+            ".gemini/tmp/proj/chats/session.json",
+            ".qwen/tmp/proj/logs.json",
+            ".qwen/tmp/proj/checkpoint-demo.json",
+            ".qwen/tmp/proj/chats",
+        ] {
+            assert!(builtin_matches(&home.join(name), home), "missed {name}");
         }
     }
 

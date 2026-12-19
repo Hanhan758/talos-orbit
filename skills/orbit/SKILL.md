@@ -34,11 +34,13 @@ brew install --cask talos-orbit
 | Preview safely cleanable caches | `"$ORBIT_BIN" clean --dry-run --json` |
 | Preview uninstalled app leftovers | `"$ORBIT_BIN" orphans --dry-run --json` |
 | Inspect listening dev / Agent / MCP ports | `"$ORBIT_BIN" ports --json` |
-| Check installed dev toolchains | `"$ORBIT_BIN" tools --json` |
+| Check installed dev toolchains (invokes local tools' `--version`) | `"$ORBIT_BIN" tools --json` |
+
+> All CLI aliases above (`clean`, `orphans`, `ai-audit`, `ports`, `tools`) with `--json` run on the zero-write read-only path: they never create keys, write `plans/`, or return `planId` / `stopToken`. `--dry-run` is kept as a compatibility no-op. Note that `orbit tools --json` invokes `--version` on local developer tools to read version info.
 
 ## 3. MCP Integration (`orbit mcp`)
 
-To give an AI host persistent read-only access to all 7 diagnostic tools (`orbit_status`, `orbit_ai_audit`, `orbit_ai_depth`, `orbit_clean_preview`, `orbit_orphans_preview`, `orbit_ports`, `orbit_tools`), register:
+To give an AI host persistent **zero-write, strictly read-only** access to all 7 diagnostic tools (`orbit_status`, `orbit_ai_audit`, `orbit_ai_depth`, `orbit_clean_preview`, `orbit_orphans_preview`, `orbit_ports`, `orbit_tools`; never creates keys, `planId`, or `stopToken` — note that `orbit_tools` invokes local tools' `--version`), register:
 
 ```json
 {

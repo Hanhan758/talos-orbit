@@ -59,6 +59,12 @@ final class AiEcosystemStore: ObservableObject {
         return filteredProfiles.first
     }
 
+    func reset() {
+        phase = .idle
+        selectedRuleIds.removeAll()
+        selectedAppId = nil
+    }
+
     func markScanning() {
         phase = .scanning(message: "正在扫描全部 AI 桌面端、智能体与本地模型占用…")
     }

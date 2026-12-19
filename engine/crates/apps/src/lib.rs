@@ -464,12 +464,16 @@ fn running_executable_paths() -> HashSet<String> {
     sys.processes().values().filter_map(|p| p.exe().map(|e| e.to_string_lossy().into_owned())).collect()
 }
 
-fn app_size_cache() -> &'static Mutex<HashMap<(PathBuf, u64), u64>> {
-    static CACHE: OnceLock<Mutex<HashMap<(PathBuf, u64), u64>>> = OnceLock::new();
+const APP_SIZE_CACHE_TTL: Duration = Duration::from_secs(30);
+type AppSizeEntry = (u64, std::time::Instant, u64);
+type AppSizeCache = Mutex<HashMap<PathBuf, AppSizeEntry>>;
+
+fn app_size_cache() -> &'static AppSizeCache {
+    static CACHE: OnceLock<AppSizeCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// 真实目录物理块占用统计（无文件数截断 + 硬链接去重 + mtime 常驻缓存）
+/// 真实目录物理块占用统计（无文件数截断 + 硬链接去重 + 短 TTL mtime 缓存，避免深层子目录变更长期脏读）
 fn accurate_dir_size(path: &Path) -> u64 {
     let mtime = fs::symlink_metadata(path)
         .and_then(|m| m.modified())
@@ -477,12 +481,13 @@ fn accurate_dir_size(path: &Path) -> u64 {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let key = (path.to_path_buf(), mtime);
     if mtime > 0
         && let Ok(guard) = app_size_cache().lock()
-        && let Some(&cached) = guard.get(&key)
+        && let Some(&(cached_mtime, cached_at, cached_size)) = guard.get(path)
+        && cached_mtime == mtime
+        && cached_at.elapsed() < APP_SIZE_CACHE_TTL
     {
-        return cached;
+        return cached_size;
     }
 
     let (mut total, mut seen) = (0u64, HashSet::<(u64, u64)>::new());
@@ -501,7 +506,9 @@ fn accurate_dir_size(path: &Path) -> u64 {
     if mtime > 0
         && let Ok(mut guard) = app_size_cache().lock()
     {
-        guard.insert(key, total);
+        let now = std::time::Instant::now();
+        guard.retain(|_, (_, at, _)| now.duration_since(*at) < APP_SIZE_CACHE_TTL);
+        guard.insert(path.to_path_buf(), (mtime, now, total));
     }
     total
 }

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum EngineClientError: LocalizedError {
@@ -16,16 +17,29 @@ enum EngineClientError: LocalizedError {
 final class EngineClient: @unchecked Sendable {
     private let lock = NSLock()
     private var running: [String: Process] = [:]
+    private var cancelledJobs: Set<String> = []
     private var watchProc: Process?
 
     // 常驻 serve 守护通道：复用 Rust 进程、StatusSampler 与 rayon 线程池，消除频繁 fork/exec 与 AMFI 开销
     private let serveQueue = DispatchQueue(label: "local.talos.orbit.serve", qos: .userInitiated)
+    private let serveStateLock = NSLock()
     private var serveProc: Process?
     private var serveIn: FileHandle?
     private var serveOut: FileHandle?
     private var serveBuf = Data()
+    /// serve 单次请求超时秒数（测试可覆写为较小值）
+    var serveTimeout: TimeInterval = 60
+    /// 仅供单元测试覆写引擎路径
+    var engineBinaryOverride: URL?
 
-    private static let isolatedOps: Set<String> = ["settings-save", "growth-save", "growth-clear", "stop-dev-process", "dev-tools", "disk-scan", "updates-plan", "execute", "projects-audit", "growth-scan", "ai-depth", "backup-audit", "duplicates-plan", "artifacts-plan", "clean-plan"]
+    // 所有会落盘签名计划、变更状态或长耗时扫描的操作均走独立进程，禁止经 serve 自动重试。
+    private static let isolatedOps: Set<String> = [
+        "settings-save", "growth-save", "growth-clear", "stop-dev-process", "dev-tools",
+        "disk-scan", "updates-plan", "execute", "projects-audit", "growth-scan",
+        "ai-depth", "ai-assets-audit", "backup-audit", "duplicates-plan",
+        "artifacts-plan", "clean-plan", "orphans-plan", "uninstall-plan",
+        "startup-plan", "disk-trash-plan", "dev-ports", "settings-get", "gate-status",
+    ]
 
     static let cachedEngineBinary: URL? = {
         let fm = FileManager.default
@@ -52,57 +66,139 @@ final class EngineClient: @unchecked Sendable {
         return nil
     }()
 
+    private func resolvedEngineBinary() -> URL? {
+        engineBinaryOverride ?? Self.cachedEngineBinary
+    }
+
+    /// 对管道写端关闭 SIGPIPE，确保写入已退出进程时仅返回错误而非杀死应用。
+    private static func disableSigpipe(_ handle: FileHandle) {
+        _ = fcntl(handle.fileDescriptor, F_SETNOSIGPIPE, 1)
+    }
+
     func run<T: Decodable>(
         operation: String,
         jobId: String = UUID().uuidString,
         payload: [String: Any] = [:],
         onProgress: (@Sendable (ProgressEvent) -> Void)? = nil
     ) async throws -> T {
-        guard let bin = Self.cachedEngineBinary else { throw EngineClientError.engineBinaryNotFound }
+        guard let bin = resolvedEngineBinary() else { throw EngineClientError.engineBinaryNotFound }
         if onProgress == nil && !Self.isolatedOps.contains(operation) {
             return try await runViaServe(bin: bin, operation: operation, jobId: jobId, payload: payload)
         }
         return try await runIsolated(bin: bin, operation: operation, jobId: jobId, payload: payload, onProgress: onProgress)
     }
 
-    private func ensureServeLocked(bin: URL) throws {
-        if let p = serveProc, p.isRunning, serveIn != nil, serveOut != nil { return }
-        teardownServeLocked()
+    private func ensureServeLocked(bin: URL) throws -> Process {
+        if let p = serveStateLock.withLock({ serveProc }), p.isRunning,
+           serveStateLock.withLock({ serveIn != nil && serveOut != nil }) { return p }
+        teardownServe()
         let proc = Process()
         proc.executableURL = bin
         proc.arguments = ["serve"]
         let (inP, outP) = (Pipe(), Pipe())
+        Self.disableSigpipe(inP.fileHandleForWriting)
         proc.standardInput = inP
         proc.standardOutput = outP
         proc.standardError = FileHandle.nullDevice
         try proc.run()
-        serveProc = proc
-        serveIn = inP.fileHandleForWriting
-        serveOut = outP.fileHandleForReading
-        serveBuf.removeAll(keepingCapacity: true)
+        serveStateLock.withLock {
+            serveProc = proc
+            serveIn = inP.fileHandleForWriting
+            serveOut = outP.fileHandleForReading
+            serveBuf.removeAll(keepingCapacity: true)
+        }
+        return proc
     }
 
-    private func teardownServeLocked() {
-        try? serveIn?.close()
-        try? serveOut?.close()
-        if let p = serveProc, p.isRunning { p.terminate() }
-        serveProc = nil
-        serveIn = nil
-        serveOut = nil
-        serveBuf.removeAll(keepingCapacity: false)
+    /// 可安全从主线程/超时线程调用：仅摘除引用并终止进程，让读取方自然读到 EOF，
+    /// 不从其他线程关闭正在被 availableData 读取的 serveOut，避免抛 ObjC 异常。
+    private func teardownServe(expected: Process? = nil) {
+        let proc = serveStateLock.withLock { () -> Process? in
+            if let expected, serveProc !== expected { return nil }
+            let p = serveProc
+            serveProc = nil
+            serveIn = nil
+            serveOut = nil
+            serveBuf.removeAll(keepingCapacity: false)
+            return p
+        }
+        if let p = proc, p.isRunning {
+            p.terminate()
+            let pid = p.processIdentifier
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5) {
+                if p.isRunning { _ = Darwin.kill(pid, SIGKILL) }
+            }
+        }
     }
 
     private func readServeLineLocked() -> Data? {
-        guard let out = serveOut else { return nil }
         while true {
-            if let nl = serveBuf.firstIndex(of: 0x0A) {
-                let line = Data(serveBuf.prefix(upTo: nl))
-                serveBuf.removeSubrange(...nl)
-                return line
+            guard let out = serveStateLock.withLock({ serveOut }) else { return nil }
+            let cached: Data? = serveStateLock.withLock {
+                if let nl = serveBuf.firstIndex(of: 0x0A) {
+                    let line = Data(serveBuf.prefix(upTo: nl))
+                    serveBuf.removeSubrange(...nl)
+                    return line
+                }
+                return nil
             }
+            if let cached { return cached }
             let chunk = out.availableData
             if chunk.isEmpty { return nil }
-            serveBuf.append(chunk)
+            serveStateLock.withLock { serveBuf.append(chunk) }
+        }
+    }
+
+    private final class ServeRequestGate<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var cont: CheckedContinuation<T, Error>?
+        private var timedOut = false
+        private var currentProc: Process?
+        private var timer: DispatchWorkItem?
+
+        init(_ cont: CheckedContinuation<T, Error>) { self.cont = cont }
+
+        func setProcess(_ proc: Process) {
+            lock.withLock { currentProc = proc }
+        }
+
+        func setTimer(_ item: DispatchWorkItem) {
+            lock.withLock { timer = item }
+        }
+
+        func cancelTimer() {
+            let item = lock.withLock { () -> DispatchWorkItem? in
+                let pending = timer
+                timer = nil
+                return pending
+            }
+            item?.cancel()
+        }
+
+        var isTimedOut: Bool { lock.withLock { timedOut } }
+
+        func finish(_ result: Result<T, Error>) {
+            let snapshot = lock.withLock { () -> (CheckedContinuation<T, Error>?, DispatchWorkItem?) in
+                let pending = cont
+                cont = nil
+                let item = timer
+                timer = nil
+                return (pending, item)
+            }
+            snapshot.1?.cancel()
+            snapshot.0?.resume(with: result)
+        }
+
+        func timeout(error: Error) -> (didTimeout: Bool, proc: Process?) {
+            let snapshot = lock.withLock { () -> (CheckedContinuation<T, Error>?, Process?) in
+                timer = nil
+                guard let pending = cont else { return (nil, nil) }
+                cont = nil
+                timedOut = true
+                return (pending, currentProc)
+            }
+            snapshot.0?.resume(throwing: error)
+            return (snapshot.0 != nil, snapshot.1)
         }
     }
 
@@ -110,31 +206,52 @@ final class EngineClient: @unchecked Sendable {
         let reqObj: [String: Any] = ["operation": operation, "jobId": jobId, "payload": payload]
         var reqData = try JSONSerialization.data(withJSONObject: reqObj)
         reqData.append(0x0A)
+        let timeoutSeconds = max(0.05, serveTimeout)
 
         return try await withCheckedThrowingContinuation { cont in
+            let gate = ServeRequestGate<T>(cont)
+            let timer = DispatchWorkItem { [weak self] in
+                let err = EngineClientError.processLaunchFailed("常驻引擎请求超时（\(operation)）")
+                let result = gate.timeout(error: err)
+                if result.didTimeout {
+                    self?.teardownServe(expected: result.proc)
+                }
+            }
+            gate.setTimer(timer)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: timer)
+
             serveQueue.async {
+                defer { gate.cancelTimer() }
+                if gate.isTimedOut { return }
                 var lastError: Error?
                 for attempt in 0..<2 {
+                    if gate.isTimedOut { return }
                     do {
-                        try self.ensureServeLocked(bin: bin)
-                        guard let writer = self.serveIn else { throw EngineClientError.processLaunchFailed("serve 管道未就绪") }
+                        let proc = try self.ensureServeLocked(bin: bin)
+                        gate.setProcess(proc)
+                        guard let writer = self.serveStateLock.withLock({ self.serveIn }) else {
+                            throw EngineClientError.processLaunchFailed("serve 管道未就绪")
+                        }
                         try writer.write(contentsOf: reqData)
                         guard let line = self.readServeLineLocked() else {
-                            self.teardownServeLocked()
+                            self.teardownServe(expected: proc)
+                            if gate.isTimedOut { return }
                             if attempt == 0 { continue }
                             throw EngineClientError.processLaunchFailed("常驻引擎意外断开")
                         }
+                        if gate.isTimedOut { return }
                         let wrapped = try JSONDecoder().decode(EngineResponse<T>.self, from: line)
-                        if wrapped.ok, let d = wrapped.data { cont.resume(returning: d); return }
-                        if let e = wrapped.error { cont.resume(throwing: EngineClientError.remoteError(code: e.code, message: e.message)); return }
-                        cont.resume(throwing: EngineClientError.decodeFailed("缺少 data/error")); return
+                        if wrapped.ok, let d = wrapped.data { gate.finish(.success(d)); return }
+                        if let e = wrapped.error { gate.finish(.failure(EngineClientError.remoteError(code: e.code, message: e.message))); return }
+                        gate.finish(.failure(EngineClientError.decodeFailed("缺少 data/error"))); return
                     } catch {
                         lastError = error
-                        self.teardownServeLocked()
+                        self.teardownServe()
+                        if gate.isTimedOut { return }
                         if attempt == 1 { break }
                     }
                 }
-                cont.resume(throwing: lastError ?? EngineClientError.processLaunchFailed("常驻引擎调用失败"))
+                gate.finish(.failure(lastError ?? EngineClientError.processLaunchFailed("常驻引擎调用失败")))
             }
         }
     }
@@ -154,11 +271,12 @@ final class EngineClient: @unchecked Sendable {
                 let proc = Process()
                 proc.executableURL = bin; proc.arguments = [operation]
                 let (inP, outP, errP) = (Pipe(), Pipe(), Pipe())
+                Self.disableSigpipe(inP.fileHandleForWriting)
                 proc.standardInput = inP; proc.standardOutput = outP; proc.standardError = errP
-                let errLock = NSLock(); var errBuf = Data(); let dec = JSONDecoder()
+                let errLock = NSLock(); var errBuf = Data(); var recentErrLines: [String] = []; let dec = JSONDecoder()
 
-                errP.fileHandleForReading.readabilityHandler = { h in
-                    let chunk = h.availableData; guard !chunk.isEmpty else { return }
+                let consumeStderr: (Data) -> Void = { chunk in
+                    guard !chunk.isEmpty else { return }
                     let lines: [Data] = errLock.withLock {
                         errBuf.append(chunk)
                         var out: [Data] = []
@@ -169,20 +287,64 @@ final class EngineClient: @unchecked Sendable {
                         return out
                     }
                     for line in lines {
-                        if let ev = try? dec.decode(ProgressEvent.self, from: line) { onProgress?(ev) }
+                        if let ev = try? dec.decode(ProgressEvent.self, from: line) {
+                            onProgress?(ev)
+                        } else if let text = String(data: line, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                  !text.isEmpty {
+                            errLock.withLock {
+                                recentErrLines.append(text)
+                                if recentErrLines.count > 10 {
+                                    recentErrLines.removeFirst(recentErrLines.count - 10)
+                                }
+                            }
+                        }
                     }
                 }
-                self.lock.withLock { self.running[jobId] = proc }
+                errP.fileHandleForReading.readabilityHandler = { h in
+                    consumeStderr(h.availableData)
+                }
                 defer {
                     errP.fileHandleForReading.readabilityHandler = nil
-                    self.lock.withLock { _ = self.running.removeValue(forKey: jobId) }
+                    self.lock.withLock {
+                        _ = self.running.removeValue(forKey: jobId)
+                        _ = self.cancelledJobs.remove(jobId)
+                    }
                 }
-                do { try proc.run() } catch { cont.resume(throwing: EngineClientError.processLaunchFailed(error.localizedDescription)); return }
+                // 启动与登记在同一把锁内完成：running 中只会出现已启动的进程，
+                // cancelJob 不会对未启动的 Process 调 terminate()（会抛 ObjC 异常闪退）；
+                // 启动前已被取消的任务直接放弃，不再执行变更。
+                let launchError: EngineClientError? = self.lock.withLock {
+                    if self.cancelledJobs.contains(jobId) { return .cancelled }
+                    do { try proc.run() } catch { return .processLaunchFailed(error.localizedDescription) }
+                    self.running[jobId] = proc
+                    return nil
+                }
+                if let launchError { cont.resume(throwing: launchError); return }
                 try? inP.fileHandleForWriting.write(contentsOf: stdinData)
                 try? inP.fileHandleForWriting.close()
                 let outData = outP.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
-                guard !outData.isEmpty else { cont.resume(throwing: EngineClientError.cancelled); return }
+                // 进程退出后再排空一次 stderr，避免 readabilityHandler 尚未回调导致丢失最后几行错误
+                errP.fileHandleForReading.readabilityHandler = nil
+                consumeStderr(errP.fileHandleForReading.readDataToEndOfFile())
+                guard !outData.isEmpty else {
+                    let wasCancelled = self.lock.withLock { self.cancelledJobs.contains(jobId) }
+                    if wasCancelled {
+                        cont.resume(throwing: EngineClientError.cancelled)
+                    } else {
+                        let tail = errLock.withLock { () -> String in
+                            var parts = recentErrLines
+                            if let rest = String(data: errBuf, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !rest.isEmpty {
+                                parts.append(rest)
+                            }
+                            return String(parts.joined(separator: "\n").suffix(400))
+                        }
+                        let detail = tail.isEmpty ? "exit \(proc.terminationStatus)" : "exit \(proc.terminationStatus)：\(tail)"
+                        cont.resume(throwing: EngineClientError.processLaunchFailed("引擎异常退出（\(detail)）"))
+                    }
+                    return
+                }
                 do {
                     let wrapped = try dec.decode(EngineResponse<T>.self, from: outData)
                     if wrapped.ok, let d = wrapped.data { cont.resume(returning: d) }
@@ -197,22 +359,36 @@ final class EngineClient: @unchecked Sendable {
 
     func startStatusWatch(intervalMs: Int = 2500, onSnapshot: @escaping @Sendable (SystemStatusSnapshot) -> Void, onStop: @escaping @Sendable () -> Void) {
         stopStatusWatch()
-        guard let bin = Self.cachedEngineBinary else { onStop(); return }
+        guard let bin = resolvedEngineBinary() else { onStop(); return }
         let proc = Process(); proc.executableURL = bin; proc.arguments = ["watch-status"]
         let (inP, outP) = (Pipe(), Pipe())
+        Self.disableSigpipe(inP.fileHandleForWriting)
         proc.standardInput = inP; proc.standardOutput = outP; proc.standardError = FileHandle.nullDevice
         lock.withLock { watchProc = proc }
         DispatchQueue.global(qos: .utility).async {
-            let dec = JSONDecoder(); var buf = Data()
+            let dec = JSONDecoder(); let bufLock = NSLock(); var buf = Data()
             outP.fileHandleForReading.readabilityHandler = { h in
                 let chunk = h.availableData; guard !chunk.isEmpty else { return }
-                buf.append(chunk)
-                while let nl = buf.firstIndex(of: 0x0A) {
-                    let line = buf.prefix(upTo: nl); buf.removeSubrange(...nl)
+                let lines: [Data] = bufLock.withLock {
+                    buf.append(chunk)
+                    var out: [Data] = []
+                    while let nl = buf.firstIndex(of: 0x0A) {
+                        out.append(Data(buf.prefix(upTo: nl)))
+                        buf.removeSubrange(...nl)
+                    }
+                    return out
+                }
+                for line in lines {
                     if let r = try? dec.decode(EngineResponse<SystemStatusSnapshot>.self, from: line), r.ok, let s = r.data { onSnapshot(s) }
                 }
             }
-            if (try? proc.run()) != nil {
+            // 仅当本次监测仍是当前会话时才启动；登记检查与 run() 在同一把锁内，
+            // 避免 stopStatusWatch 对未启动进程 terminate() 闪退，或已停止的监测又被启动成孤儿进程。
+            let launched: Bool = self.lock.withLock {
+                guard self.watchProc === proc else { return false }
+                return (try? proc.run()) != nil
+            }
+            if launched {
                 if let b = try? JSONSerialization.data(withJSONObject: ["intervalMs": intervalMs]) { try? inP.fileHandleForWriting.write(contentsOf: b) }
                 try? inP.fileHandleForWriting.close()
                 proc.waitUntilExit()
@@ -222,11 +398,27 @@ final class EngineClient: @unchecked Sendable {
         }
     }
 
-    func stopStatusWatch() { lock.withLock { watchProc?.terminate(); watchProc = nil } }
-    func cancelJob(id: String) { lock.withLock { running[id]?.terminate() } }
+    func stopStatusWatch() {
+        lock.withLock {
+            if let p = watchProc, p.isRunning { p.terminate() }
+            watchProc = nil
+        }
+    }
+    func cancelJob(id: String) {
+        lock.withLock {
+            cancelledJobs.insert(id)
+            if let p = running[id], p.isRunning { p.terminate() }
+        }
+    }
     func terminateAll() {
         stopStatusWatch()
-        serveQueue.sync { teardownServeLocked() }
-        lock.withLock { running.values.forEach { if $0.isRunning { $0.terminate() } }; running.removeAll() }
+        teardownServe()
+        lock.withLock {
+            for (id, proc) in running where proc.isRunning {
+                cancelledJobs.insert(id)
+                proc.terminate()
+            }
+            running.removeAll()
+        }
     }
 }

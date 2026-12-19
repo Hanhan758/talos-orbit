@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 talos-protocol = { path = "../protocol" }
+talos-security = { path = "../security" }
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true

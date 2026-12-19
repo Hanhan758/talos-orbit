@@ -119,36 +119,69 @@ fn hash(file: &mut File, expected: u64, cancel: &AtomicBool) -> io::Result<Strin
     Ok(hex::encode(sha.finalize()))
 }
 
-// 只使用当前用户可见的文件路径；不储存进程列表。不可判断时禁用修改。
-fn open_paths(cancel: &AtomicBool, ignore_own: bool) -> Option<HashSet<PathBuf>> {
+// 只容忍 lsof 对无关挂载点或 UID 的告警，遇到 status error 等异常一律视为状态不明。
+fn lsof_stderr_acceptable(stderr: &[u8]) -> bool {
+    if stderr.is_empty() {
+        return true;
+    }
+    String::from_utf8_lossy(stderr).lines().all(|line| {
+        let trimmed = line.trim();
+        trimmed.is_empty()
+            || trimmed.starts_with("lsof: WARNING:")
+            || trimmed.starts_with("lsof: no pwd entry")
+    })
+}
+
+// 仅查询目标文件路径（分批），不扫描全系统进程；状态不明时返回 None 以保持保守语义。
+fn open_paths(
+    targets: &[&Path],
+    cancel: &AtomicBool,
+    ignore_own: bool,
+) -> Option<HashSet<PathBuf>> {
     use talos_security::supervisor::{SupervisedOutput, run_supervised};
-    let mut command = std::process::Command::new("/usr/sbin/lsof");
-    command.args(["-nP", "-F0pn"]);
-    let SupervisedOutput::Finished(output) =
-        run_supervised(&mut command, std::time::Duration::from_secs(6), cancel).ok()?
-    else {
-        return None;
-    };
-    if !output.status.success()
-        || !output.stderr.is_empty()
-        || output.stdout.len() >= 8 * 1024 * 1024
-    {
-        return None;
+    let mut seen = HashSet::new();
+    let unique: Vec<&Path> = targets
+        .iter()
+        .copied()
+        .filter(|p| seen.insert(*p))
+        .collect();
+    if unique.is_empty() {
+        return Some(HashSet::new());
     }
     let mut files = HashSet::new();
-    let mut own = false;
-    for field in output.stdout.split(|c| *c == 0) {
-        let field = field.strip_prefix(b"\n").unwrap_or(field);
-        if let Some(pid) = field.strip_prefix(b"p") {
-            own = std::str::from_utf8(pid).ok()?.parse::<u32>().ok()? == std::process::id();
-        } else if let Some(path) = field.strip_prefix(b"n")
-            && path.starts_with(b"/")
-            && !(ignore_own && own)
+    for batch in unique.chunks(64) {
+        if cancel.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut command = std::process::Command::new("/usr/sbin/lsof");
+        command.args(["-nP", "-F0pn", "--"]);
+        command.args(batch);
+        let SupervisedOutput::Finished(output) =
+            run_supervised(&mut command, std::time::Duration::from_secs(6), cancel).ok()?
+        else {
+            return None;
+        };
+        // macOS 上 lsof 在目标文件均未被打开时返回退出码 1 且 stdout 为空。
+        if !matches!(output.status.code(), Some(0) | Some(1))
+            || !lsof_stderr_acceptable(&output.stderr)
+            || output.stdout.len() >= 8 * 1024 * 1024
         {
-            files.insert(PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+            return None;
+        }
+        let mut own = false;
+        for field in output.stdout.split(|c| *c == 0) {
+            let field = field.strip_prefix(b"\n").unwrap_or(field);
+            if let Some(pid) = field.strip_prefix(b"p") {
+                own = std::str::from_utf8(pid).ok()?.parse::<u32>().ok()? == std::process::id();
+            } else if let Some(path) = field.strip_prefix(b"n")
+                && path.starts_with(b"/")
+                && !(ignore_own && own)
+            {
+                files.insert(PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+            }
         }
     }
-    (!files.is_empty()).then_some(files)
+    Some(files)
 }
 
 struct Candidate {
@@ -222,12 +255,13 @@ pub fn scan_duplicates(
         return Err(SecurityError::InvalidPath("请选择要分析的文件夹。".into()));
     }
     if root.ancestors().any(protection::is_protected_entry)
-        || custom.iter().any(|p| root.starts_with(Path::new(p)))
+        || protection::custom_matches(&root, custom)
     {
         return Err(denied("选中的目录受保护。"));
     }
     let dev = meta.dev();
     let mut by_size = BTreeMap::<u64, Vec<PathBuf>>::new();
+    let mut leftover_staging = Vec::<(PathBuf, fs::Metadata)>::new();
     let mut dirs = vec![root.clone()];
     while let Some(dir) = dirs.pop() {
         if cancel.load(Ordering::Relaxed) {
@@ -241,6 +275,21 @@ pub fn scan_duplicates(
                 return Ok(vec![]);
             }
             let path = e.path();
+            if path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with(".orbit-share-"))
+            {
+                // 仅报告崩溃或冲突后遗留的暂存文件，绝不自动删除。
+                if let Ok(m) = fs::symlink_metadata(&path)
+                    && m.dev() == dev
+                    && !m.is_symlink()
+                    && m.is_file()
+                {
+                    leftover_staging.push((path, m));
+                }
+                continue;
+            }
             if excluded(&path) {
                 continue;
             }
@@ -251,7 +300,7 @@ pub fn scan_duplicates(
                 continue;
             }
             if m.is_dir() {
-                if !custom.iter().any(|p| path.starts_with(Path::new(p))) {
+                if !protection::custom_matches(&path, custom) {
                     dirs.push(path);
                 }
             } else if m.is_file()
@@ -264,12 +313,47 @@ pub fn scan_duplicates(
             }
         }
     }
-    by_size.retain(|_, members| members.len() > 1);
-    if by_size.is_empty() || cancel.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) {
         return Ok(Vec::new());
     }
-    let active = open_paths(cancel, false);
+    by_size.retain(|_, members| members.len() > 1);
     let mut result = vec![];
+    for (staging_path, staging_meta) in leftover_staging {
+        let title = staging_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        result.push(PlanItem {
+            id: format!("duplicate-staging-{}-{}", staging_meta.dev(), staging_meta.ino()),
+            title,
+            category: "遗留暂存文件".into(),
+            group: None,
+            path: Some(staging_path.to_string_lossy().into_owned()),
+            bytes: 0,
+            protected: true,
+            selected_by_default: false,
+            requires_admin: false,
+            reason: Some(
+                "检测到上次去重中断遗留的隐藏暂存文件，请核对后手动处理（未自动删除）。".into(),
+            ),
+            snapshot: None,
+            metadata: json!({
+                "kind": "leftoverStaging",
+                "fileBytes": staging_meta.len(),
+                "root": root,
+            }),
+        });
+    }
+    if by_size.is_empty() {
+        result.sort_by(|a, b| a.path.cmp(&b.path));
+        return Ok(result);
+    }
+    let candidate_paths: Vec<&Path> = by_size
+        .values()
+        .flat_map(|members| members.iter().map(PathBuf::as_path))
+        .collect();
+    let active = open_paths(&candidate_paths, cancel, false);
     for paths in by_size.into_values() {
         let mut groups = BTreeMap::<String, Vec<Candidate>>::new();
         for path in paths {
@@ -411,7 +495,7 @@ fn execute(
     {
         return Err(invalid("目标的独占块已改变。"));
     }
-    let handles = open_paths(cancel, false);
+    let handles = open_paths(&[src.as_path(), dst.as_path()], cancel, false);
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled().into());
     }
@@ -466,6 +550,16 @@ mod platform {
             Err(io::Error::last_os_error())
         } else {
             Ok(())
+        }
+    }
+
+    fn full_sync(file: &File) -> io::Result<()> {
+        // APFS 上 fsync/sync_all 不保证落盘到物理介质，优先调用 F_FULLFSYNC，失败时回退 sync_all。
+        let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) };
+        if rc == 0 {
+            Ok(())
+        } else {
+            file.sync_all()
         }
     }
 
@@ -720,7 +814,7 @@ mod platform {
                 return Err(invalid("克隆属性变化。"));
             }
             restore_dates(&clone, expected_dates)?;
-            clone.sync_all()?;
+            full_sync(&clone)?;
             Ok((clone, ino))
         };
         let Ok((mut clone, new_ino)) = prepare() else {
@@ -805,8 +899,8 @@ mod platform {
                     return Err(invalid("文件内容已变化。"));
                 }
                 // 先做耗时摘要，再检查外部打开句柄与文件身份，缩短检查和处理之间的窗口。
-                let handles =
-                    open_paths(&settle, true).ok_or_else(|| denied("无法确认外部文件占用。"))?;
+                let handles = open_paths(&[src, dst, tmp_path.as_path()], &settle, true)
+                    .ok_or_else(|| denied("无法确认外部文件占用。"))?;
                 if [src, dst, tmp_path.as_path()]
                     .iter()
                     .any(|p| handles.contains(*p))
@@ -820,7 +914,7 @@ mod platform {
             let b = space::allocation(dst, &fs::symlink_metadata(dst)?);
             Ok(b.exclusive == Some(0) && a.clone_id.is_some() && a.clone_id == b.clone_id)
         };
-        let verified = shared().unwrap_or(false) && dir.sync_all().is_ok();
+        let verified = shared().unwrap_or(false) && full_sync(&dir).is_ok();
         #[cfg(test)]
         let verified = verified && !FORCE_ROLLBACK.get() && INJECT.get() != "edited-rollback";
         if let Err(e) = verify(true, &mut right, &mut clone) {
@@ -835,7 +929,7 @@ mod platform {
             if INJECT.get() == "edited-rollback" {
                 fs::write(&tmp_path, b"edit during rollback").unwrap();
             }
-            if dir.sync_all().is_err()
+            if full_sync(&dir).is_err()
                 || verify(false, &mut right, &mut clone).is_err()
                 || unlink_checked(fd, &tmp, new_ino, &watch).is_err()
             {
@@ -1064,5 +1158,46 @@ mod tests {
                 .kind(),
             io::ErrorKind::Interrupted
         );
+    }
+
+    #[test]
+    fn lsof_stderr_filter_tolerates_warnings_and_rejects_errors() {
+        assert!(lsof_stderr_acceptable(b""));
+        assert!(lsof_stderr_acceptable(
+            b"lsof: WARNING: can't stat() smbfs file system /Volumes/tmp\n"
+        ));
+        assert!(lsof_stderr_acceptable(b"lsof: no pwd entry for UID 505\n"));
+        assert!(!lsof_stderr_acceptable(
+            b"lsof: status error on /tmp/missing: No such file or directory\n"
+        ));
+        assert!(!lsof_stderr_acceptable(b"lsof: illegal option -- Z\n"));
+    }
+
+    #[test]
+    fn open_paths_checks_only_targets_and_returns_empty_when_closed() {
+        let (_td, a, b) = sample();
+        let closed = open_paths(&[a.as_path(), b.as_path()], &AtomicBool::new(false), false)
+            .expect("closed targets should succeed");
+        assert!(closed.is_empty(), "{closed:?}");
+        let _live = File::open(&a).unwrap();
+        let opened = open_paths(&[a.as_path(), b.as_path()], &AtomicBool::new(false), false)
+            .expect("open targets should succeed");
+        assert!(opened.contains(&a));
+        assert!(!opened.contains(&b));
+    }
+
+    #[test]
+    fn scan_reports_leftover_staging_files_without_deleting_them() {
+        let td = tempfile::tempdir().unwrap();
+        let staging = td.path().join(".orbit-share-00000000000000000000000000000001");
+        fs::write(&staging, b"leftover").unwrap();
+        let plan = scan(&td);
+        assert_eq!(plan.len(), 1);
+        let item = &plan[0];
+        assert_eq!(item.category, "遗留暂存文件");
+        assert!(item.protected && !item.selected_by_default && item.bytes == 0);
+        assert!(item.reason.as_deref().unwrap_or("").contains("未自动删除"));
+        assert!(staging.exists());
+        assert_ne!(execute_duplicate(item, &[]).status, ItemStatus::Success);
     }
 }

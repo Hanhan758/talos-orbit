@@ -7,7 +7,7 @@
 - **Full AI Ecosystem Audit (`64+` AI desktop apps, AI IDEs, CLI Agents, Local Harnesses, Local Models & Hidden Runtimes + Heuristic Detector)**: Separates safely rebuildable caches from protected AI memories, knowledge bases, credentials, and model weights.
 - **AI Session Depth (`ai-depth`)**: Inspects Codex / Cursor session media & duplicate bloat locally without exporting conversation text.
 - **Safe Cleanup & APFS Deduplication**: Moves confirmed caches to Trash; deduplicates identical files using APFS copy-on-write clones.
-- **Read-Only CLI & Native MCP Server**: Exposes structured `--json` diagnostics and a strictly read-only `orbit mcp` stdio server.
+- **Read-Only CLI & Native MCP Server**: Exposes structured `--json` diagnostics and a zero-write, strictly read-only `orbit mcp` stdio server. CLI aliases (`clean`, `orphans`, `ai-audit`, `ports`, `tools`) with `--json` all run on the zero-write read-only path (never creates keys, writes `plans/`, or returns `planId`/`stopToken`).
 
 ## Install on macOS (Apple Silicon)
 
@@ -56,8 +56,10 @@ orbit ai-depth --json            # Local Codex/Cursor media & duplicate ratio su
 orbit clean --dry-run --json     # Preview safely cleanable caches (strictly read-only)
 orbit orphans --dry-run --json   # Preview uninstalled app leftovers (strictly read-only)
 orbit ports --json               # Inspect active dev / Agent / MCP listening ports
-orbit tools --json               # Inspect installed developer toolchains
+orbit tools --json               # Inspect installed developer toolchains (invokes local tools' --version)
 ```
+
+> All five CLI aliases (`clean`, `orphans`, `ai-audit`, `ports`, `tools`) with `--json` use the zero-write read-only path (never return `planId` or `stopToken`). `--dry-run` is retained as a compatibility no-op. Note that `orbit tools --json` and the MCP `orbit_tools` tool invoke `--version` on local developer tools to detect versions.
 
 ## Hard Safety Rules for AI Agents
 

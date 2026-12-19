@@ -166,7 +166,8 @@ final class AppState: ObservableObject {
     @Published var cleanPlan: PlanPayload?
     @Published var selectedCleanIds: Set<String> = []
     @Published var isScanningClean = false
-    @Published var aiAudit: AiAssetAuditReport?
+    // 单一状态所有者：aiAudit 从 AiEcosystemStore 派生，避免双状态源漂移。
+    var aiAudit: AiAssetAuditReport? { aiEcosystem.report }
     @Published var isAuditingAi = false
     @Published var customProtectedPaths: [String] = []
     @Published private(set) var savingProtection = false
@@ -356,7 +357,6 @@ final class AppState: ObservableObject {
     }
     func auditAiAssets() {
         guard !isAuditingAi else { return }
-        aiAudit = nil
         aiEcosystem.markScanning()
         isAuditingAi = true
         bannerError = nil
@@ -364,7 +364,6 @@ final class AppState: ObservableObject {
             defer { isAuditingAi = false }
             do {
                 let r: AiAssetAuditReport = try await engine.run(operation: "ai-assets-audit")
-                self.aiAudit = r
                 self.aiEcosystem.apply(report: r)
             } catch {
                 self.bannerError = error.localizedDescription
@@ -467,11 +466,13 @@ final class AppState: ObservableObject {
                 selectedArtifactIds.removeAll()
                 selectedOrphanIds.removeAll()
                 selectedAppPaths.removeAll()
-                artifactsPlan = nil; diskResult = nil; aiAudit = nil
+                artifactsPlan = nil; diskResult = nil
+                aiEcosystem.reset()
                 insights.invalidateCopies()
                 if insights.job != nil { stopInsight() }
                 toastMessage = "已更新自定义保护路径，正在重新扫描安全白名单。"
                 scanClean()
+                auditAiAssets()
             } catch {
                 bannerError = error.localizedDescription
                 loadUserSettings()
@@ -605,12 +606,31 @@ final class AppState: ObservableObject {
         }
     }
 
+    private func isCurrentPlanSnapshot(planId: String, kind: String) -> Bool {
+        let current: PlanPayload?
+        switch kind {
+        case "clean": current = cleanPlan
+        case "build-artifacts": current = artifactsPlan
+        case "orphans": current = orphansPlan
+        case "app-update": current = updatesPlan
+        case "deduplicate": current = insights.duplicatePlan
+        default: return true
+        }
+        return current?.planId == planId
+    }
+
     // 5. 统一签名计划执行
     func confirmAndExecutePendingPlan() {
         guard !isExecutingMutation, gateStatus?.locked != true, let plan = pendingConfirmPlan, !pendingConfirmIds.isEmpty else { return }
         let allowed = Set(plan.items.filter { !$0.protected }.map(\.id))
         guard Set(pendingConfirmIds).isSubset(of: allowed) else { return }
         let (planId, kind, ids) = (plan.planId, plan.kind, pendingConfirmIds)
+        guard isCurrentPlanSnapshot(planId: planId, kind: kind) else {
+            pendingConfirmPlan = nil
+            pendingConfirmIds = []
+            bannerError = "计划已过期或已重新扫描，请重新核对后再执行。"
+            return
+        }
         pendingConfirmPlan = nil; pendingConfirmIds = []
         let jobId = "exec-\(UUID().uuidString.prefix(8))"
         isExecutingMutation = true; activeMutationJobId = jobId; activeProgress = nil; bannerError = nil

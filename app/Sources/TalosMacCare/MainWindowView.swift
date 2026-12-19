@@ -534,7 +534,7 @@ struct MenuBarHUDView: View {
                 Text("暂时没有监测数据").foregroundStyle(t.textSecondary)
             }
             Divider()
-            aiCompactSection(theme: t)
+            MenuBarAiCompactSection(state: state, store: state.aiEcosystem, showMain: showMain)
             Divider()
             HStack(spacing: 8) {
                 Button(embedded ? "系统监测" : "打开主窗口") {
@@ -558,9 +558,30 @@ struct MenuBarHUDView: View {
         .modifier(OrbitWindowStyle(state: state))
     }
 
-    @ViewBuilder
-    private func aiCompactSection(theme t: TalosTheme) -> some View {
-        let store = state.aiEcosystem
+    private func meter(_ name: String, _ value: Double, _ color: Color) -> some View {
+        VStack(spacing: 8) {
+            CircularGaugeRing(value: value / 100, primaryColor: color, lineWidth: 4,
+                              centerTitle: String(format: "%.0f%%", value), theme: state.theme)
+                .frame(width: 56, height: 56)
+            Text(name).foregroundStyle(state.theme.textSecondary)
+        }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
+    }
+
+    private func showMain() {
+        if embedded { dismiss(); return }
+        NSApp.activate(ignoringOtherApps: true)
+        openWindow(id: "main-window")
+    }
+}
+
+/// 单独观察嵌套的 AiEcosystemStore，确保菜单栏 HUD 随 AI 扫描结果实时刷新。
+private struct MenuBarAiCompactSection: View {
+    @ObservedObject var state: AppState
+    @ObservedObject var store: AiEcosystemStore
+    let showMain: () -> Void
+
+    var body: some View {
+        let t = state.theme
         let summary = store.summary
         let topCleanable = store.allProfiles.filter { $0.safeCacheBytes > 0 }.prefix(3)
         VStack(alignment: .leading, spacing: 8) {
@@ -625,21 +646,6 @@ struct MenuBarHUDView: View {
                 }
             }
         }
-    }
-
-    private func meter(_ name: String, _ value: Double, _ color: Color) -> some View {
-        VStack(spacing: 8) {
-            CircularGaugeRing(value: value / 100, primaryColor: color, lineWidth: 4,
-                              centerTitle: String(format: "%.0f%%", value), theme: state.theme)
-                .frame(width: 56, height: 56)
-            Text(name).foregroundStyle(state.theme.textSecondary)
-        }.frame(maxWidth: .infinity).accessibilityElement(children: .combine)
-    }
-
-    private func showMain() {
-        if embedded { dismiss(); return }
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "main-window")
     }
 }
 

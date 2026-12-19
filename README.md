@@ -4,16 +4,36 @@
 
 **macOS 14 及以上 · Apple Silicon · SwiftUI + Rust**
 
-[下载最新版（Apple Silicon ZIP）](https://github.com/Hanhan758/talos-orbit/releases/latest) · [安装与校验](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
+[下载 v2.5.1（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.5.1/TALOS-Orbit-2.5.1-arm64.zip) · [SHA-256 校验文件](https://github.com/Hanhan758/talos-orbit/releases/download/v2.5.1/TALOS-Orbit-2.5.1-arm64.zip.sha256) · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.5.1) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
 
-![Orbit v2.5.0 的 AI 生态管家：顶部容量摘要、分类筛选和应用磁贴](docs/screenshots/v2.5.0/ai-ecosystem.png)
+![Orbit 浅色概览，磁盘容量圆环、系统活动与存储体检入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/09-overview-light.png)
 
-**v2.5.0 界面预览。** 新图由该版本的 SwiftUI 界面用示例数据离屏渲染，未采集个人文件、路径或真实用量。未重拍的图片仍引用 v2.4.1，作为历史参考。
+本页 19 张截图沿用 v2.4.1 SwiftUI 视图使用示例数据离屏渲染。部分原生控件和材质使用静态兼容样式，路径、项目及读数仅作演示。
 
-<details>
-<summary>查看 v2.4.1 历史更新</summary>
+## v2.5.1 有什么变化
 
 | 操作 | 新版行为 |
+| --- | --- |
+| 只读 CLI 别名 | `clean`、`orphans`、`ai-audit`、`ports`、`tools` 在 `--json` 下统一走零落盘只读通道（不创建密钥、不写计划、不返回 `planId` / `stopToken`），`--dry-run` 为兼容保留的空操作；人类可读汇总不再把受保护项计入"可安全释放"。 |
+| 进程生命周期与客户端稳定性 | 修复未启动 `Process` 调用 `terminate()` 的闪退竞态；`applicationWillTerminate` 退出时同步清理子进程；处理 `SIGPIPE`；`serve` 通道增加 60s 请求超时且不自动重试；`teardownServe` 不再跨线程关闭正在读取的句柄。 |
+| 安全边界与清理规则 | 修改锁新增进程存活与启动时间比对防 PID 复用，归档文件名校验并追加随机后缀；`.gemini/tmp`、`.qwen/tmp` 降级为 `reviewSlim` 并保护 `logs.json`、`checkpoint-*.json` 与 `chats/`；内置保护补充 `/usr/local/**` 与 `/opt/homebrew/**`；清理候选去重改为大小写不敏感。 |
+| 去重与系统监测 | `lsof` 改为分批仅查目标文件并容忍无关告警；扫描时报告遗留 `.orbit-share-*` 暂存文件；目录同步补 `F_FULLFSYNC`；`ioreg` 加超时并移除 `join().unwrap()` panic 路径。 |
+| MCP 与信号处理 | 改用无 `SA_RESTART` 的 `sigaction` 处理 SIGTERM/SIGINT；区分非法 UTF-8（`-32700`）与超长行；校验 JSON-RPC `id` 类型；明确 `orbit_tools` 的 `openWorldHint: true` 与 `--version` 行为；只读 CLI 别名跳过读 stdin。 |
+| 发布脚本与界面细节 | 发布脚本默认 `mktemp -d`、校验 `Info.plist` 与 `Cargo.toml` 版本一致并自动生成 `.sha256`；确认弹窗执行前核对当前计划 id 快照；菜单栏 HUD 监听嵌套 `AiEcosystemStore`；`TalosBallWebView` 改用 `callAsyncJavaScript` 并补 `dismantleNSView`。 |
+
+> 历史版本 `v2.5.0` 主要变更（已包含于本版）：
+
+| 操作 | 新版行为 |
+| --- | --- |
+| AI 生态管家与清理 | 声明式覆盖 64+ 主流 AI 工具与启发式发现，统一按 `wholeDir` 子项展开口径统计，避免受保护子项掩盖可清理缓存；设置更新保护目录后同步重置并重扫 `AiEcosystemStore`。 |
+| 只读 MCP 与 CLI | 新增零依赖 `orbit mcp` stdio 服务（7 个诊断/预览工具），走独立零落盘只读通道：不创建密钥或计划文件、不返回 `planId` / `stopToken`，并校验 JSON-RPC 2.0、空参数与 4 MiB 单行上限。 |
+| 清理与安全边界 | 默认生产构建不再接受 `TALOS_ORBIT_SANDBOX_TRASH` 环境变量旁路，强制经原生 `NSFileManager` 移入废纸篓；重复文件扫描前置剪枝统一使用大小写不敏感自定义保护匹配。 |
+| 客户端并发与错误提示 | 计划生成与全盘审计走独立进程避免 `serve` 重试双落盘；修复退出时 `terminateAll()` 主线程死锁隐患，区分主动取消与引擎异常退出并输出退出码/诊断摘要。 |
+| 界面与视觉 | 全宽 Bento 磁贴与星轨视图、真实对象 Logo 替换及统一 L1 语义令牌；移除仓库遗留的 `TalosAskpass` 死代码。 |
+
+> 历史版本 `v2.4.1` 安全性变更（已包含于本版）：
+
+| 操作 | 行为 |
 | --- | --- |
 | 检查构建目录 | 可清理和受保护容量分开显示。同名目录列出所属项目，点击图例可按技术栈筛选。 |
 | APFS 去重 | 交换前后核对文件身份、摘要、属性和占用状态。遇到并发写入或状态不明时优先保留两个版本，回执提供复核位置。 |
@@ -24,15 +44,13 @@
 
 主程序和内置引擎分别签名并启用强化运行时，安装包不再包含旧密码助手。请先阅读[签名与安装说明](#安装与升级)。
 
-</details>
-
 ## 从存储体检开始
 
 ### 这周哪些目录增长最快？
 
 从概览底部或侧栏打开「存储体检 → 增长趋势」。首次检查建立基准，应用运行时默认每天记录一次常用目录。选择 1 天、7 天或 30 天对比变化。只有一天数据时，页面用圆环显示当天构成。
 
-![Orbit v2.5.0 的增长趋势热力块：按目录显示增量与总占用](docs/screenshots/v2.5.0/storage-growth.png)
+![增长趋势展示选定范围的总量、采样曲线和每个目录的变化](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/11-growth.png)
 
 在「设置 → 保护与操作记录 → 容量历史」中可以暂停记录、清除容量采样或选择保留 7、30、91 个自然日。暂停后仍可手动查看本次统计。清除历史不会移除原文件或会话。自选目录的项目名会用本机密钥生成代号后再保存。
 
@@ -45,7 +63,7 @@
 
 ### AI 会话里，图片和音频占多少？
 
-「AI 生态管家」按类别汇总应用占用、可清理量和受保护资产，点击磁贴查看明细。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
+「AI 资产」按类别展示总体占用，点圆环或图例筛选。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
 
 ![AI 深查用圆环展示图片、音频和其他数据的占比，重复媒体单独显示](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/12-ai-depth.png)
 
@@ -105,9 +123,9 @@
 
 ![深色概览与立体磁盘圆环](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/01-cockpit.png)
 
-#### AI 生态管家
+#### AI 资产
 
-最新版磁贴界面见[首页预览](#talos-orbit)。
+![模型、配置、会话和缓存的分类占用](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/10-ai-assets.png)
 
 #### 端口管理
 
@@ -125,11 +143,11 @@
 
 #### 缓存清理
 
-点击磁贴查看影响，勾选要处理的项目。点击「清理」并确认后，所选文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
+点选一行即可查看影响。选择「核对所选」并再次确认后，文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
 
-![Orbit v2.5.0 的缓存清理磁贴：区分已选项目和受保护项目](docs/screenshots/v2.5.0/cache-cleanup.png)
+![缓存检查器标出需要重新下载的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/08-clean-review.png)
 
-![v2.4.1 气泡视图（历史参考）](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/02-clean-bubbles.png)
+![同一份缓存清单的气泡视图](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/02-clean-bubbles.png)
 
 #### 应用管理与开发工具
 
@@ -143,15 +161,19 @@
 
 ### 下载应用
 
-1. 打开 [最新发布](https://github.com/Hanhan758/talos-orbit/releases/latest)，在 Assets 中下载同一版本的 `TALOS-Orbit-<版本>-arm64.zip` 和对应的 `.zip.sha256` 文件。不要选 GitHub 自动生成的 Source code。
-2. 把两个文件放在同一目录，在该目录运行下方命令（把示例文件名替换为实际下载的校验文件名）。只有输出 `OK` 才继续；校验不通过时请勿打开安装包。
+1. 从 [GitHub Release](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.5.1) 下载 `TALOS-Orbit-2.5.1-arm64.zip`。
+2. 在下载目录运行下方命令，将输出与[发行页](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.5.1)上的 SHA-256 对照。若不一致，请勿打开。
 3. 升级前先在菜单栏退出 Orbit。解压 ZIP，将 `TALOS Orbit.app` 拖到“应用程序”文件夹。
 
 ```sh
-shasum -a 256 -c "TALOS-Orbit-<版本>-arm64.zip.sha256"
+shasum -a 256 TALOS-Orbit-2.5.1-arm64.zip
+# 如已同时下载同名 .sha256 文件，也可以直接核验
+shasum -a 256 -c TALOS-Orbit-2.5.1-arm64.zip.sha256
 ```
 
-签名和公证状态以对应版本的发布说明为准。如果 macOS 无法验证来源，请核对下载地址和摘要，或按下方说明从源码构建。
+已发布的 `TALOS-Orbit-2.5.1-arm64.zip` SHA-256 为 `55b0880a9d159a01bd545c33c2e8d5172b383b497c477d0f49d19587070376a9`，与 Homebrew 配方一致。
+
+本版主程序与引擎使用本地 ad-hoc 签名，已启用 Hardened Runtime。未使用 Developer ID，未经过 Apple 公证。macOS 可能阻止首次启动。如果系统无法验证来源，请核对下载地址和摘要，或按下方说明从源码构建。
 
 ### Homebrew
 
@@ -180,6 +202,7 @@ orbit ports              # 查看监听端口
 orbit tools              # 查看开发工具
 orbit status --json      # 供脚本读取
 orbit ai-depth --json    # 在本机按需分析近期会话与快照索引
+orbit mcp                # 启动零落盘只读 MCP stdio 服务
 ```
 
 直接下载 ZIP 的用户也可以调用包内引擎。例如，应用安装在默认位置时运行以下命令。

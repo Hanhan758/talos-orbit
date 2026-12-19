@@ -147,12 +147,16 @@ fn conflict(home: &Path, original: &Path, bundle: &str, remnant: bool) -> bool {
 }
 
 fn running(app: &Path, id: &str, paths: &HashSet<String>) -> bool {
+    let id_lower = id.to_ascii_lowercase();
+    let child_prefix = format!("{id_lower}.");
     paths.iter().map(Path::new).any(|p| {
         p.starts_with(app)
             || p.ancestors().any(|dir| {
                 dir.extension().and_then(|s| s.to_str()) == Some("app")
                     && (dir.file_name() == app.file_name()
-                        || read_identifier(dir).is_some_and(|b| id.eq_ignore_ascii_case(&b)))
+                        || read_identifier(dir).is_some_and(|b| {
+                            b == id_lower || b.starts_with(&child_prefix)
+                        }))
             })
     })
 }

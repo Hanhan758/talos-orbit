@@ -150,6 +150,7 @@ pub fn run_supervised(
     let settled = settle_process_group(&mut child, Duration::from_millis(500));
     match observed {
         Err(e) if settled => Err(e.into()),
+        Err(e) => Err(io::Error::new(e.kind(), format!("{e}（子进程组未完全结算）")).into()),
         _ if cancelled.load(Ordering::Acquire) => Ok(SupervisedOutput::Cancelled { settled }),
         _ => Ok(SupervisedOutput::TimedOut { settled }),
     }

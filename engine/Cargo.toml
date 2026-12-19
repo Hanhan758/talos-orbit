@@ -12,10 +12,8 @@ members = [
 ]
 
 [workspace.package]
-version = "2.5.0"
+version = "2.5.1"
 edition = "2024"
-license-file = "../LICENSE"
-authors = ["TALOS"]
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }

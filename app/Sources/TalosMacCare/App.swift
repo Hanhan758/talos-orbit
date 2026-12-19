@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -19,13 +20,18 @@ struct TalosMacCareApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var state = AppState()
 
+    init() {
+        // 避免向已退出子进程管道写入时触发 SIGPIPE 终止整个应用
+        signal(SIGPIPE, SIG_IGN)
+    }
+
     var body: some Scene {
         Window("TALOS Orbit", id: "main-window") {
             MainWindowView(state: state)
                 .frame(minWidth: 980, minHeight: 660)
                 .onAppear {
                     appDelegate.onTerminate = { [weak state] in
-                        Task { @MainActor in
+                        MainActor.assumeIsolated {
                             state?.shutdown()
                         }
                     }

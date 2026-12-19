@@ -18,7 +18,109 @@ pub fn current_boot_uuid() -> Option<String> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GateRecord { uid: u32, pid: u32, boot_uuid: Option<String>, plan_id: String, job_id: String, claimed_at: u64 }
+struct GateRecord {
+    uid: u32,
+    pid: u32,
+    boot_uuid: Option<String>,
+    plan_id: String,
+    job_id: String,
+    claimed_at: u64,
+    /// 记录持锁进程启动时间（微秒），用于防御 PID 复用；旧锁记录缺失时按 None 兼容反序列化。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    process_start_usec: Option<u64>,
+}
+
+enum ProcessProbe {
+    Alive(Option<u64>),
+    Dead,
+    Unknown,
+}
+
+#[cfg(target_os = "macos")]
+fn probe_process(pid: u32) -> ProcessProbe {
+    let Ok(raw_pid) = libc::c_int::try_from(pid) else {
+        return ProcessProbe::Unknown;
+    };
+    if raw_pid <= 0 {
+        return ProcessProbe::Unknown;
+    }
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let expected = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let ret = unsafe {
+        libc::proc_pidinfo(
+            raw_pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr() as *mut libc::c_void,
+            expected,
+        )
+    };
+    if ret == expected {
+        let info = unsafe { info.assume_init() };
+        let start_usec = info
+            .pbi_start_tvsec
+            .saturating_mul(1_000_000)
+            .saturating_add(info.pbi_start_tvusec);
+        return ProcessProbe::Alive(Some(start_usec));
+    }
+    let err = std::io::Error::last_os_error().raw_os_error();
+    if err == Some(libc::ESRCH) {
+        return ProcessProbe::Dead;
+    }
+    // 无权读取 proc_bsdinfo（如 EPERM）时退化为 kill(pid, 0) 检查存在性。
+    if unsafe { libc::kill(raw_pid as libc::pid_t, 0) } == -1
+        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+    {
+        return ProcessProbe::Dead;
+    }
+    ProcessProbe::Unknown
+}
+
+#[cfg(not(target_os = "macos"))]
+fn probe_process(pid: u32) -> ProcessProbe {
+    let Ok(raw_pid) = libc::pid_t::try_from(pid) else {
+        return ProcessProbe::Unknown;
+    };
+    if raw_pid <= 0 {
+        return ProcessProbe::Unknown;
+    }
+    if unsafe { libc::kill(raw_pid, 0) } == -1 {
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+            return ProcessProbe::Dead;
+        }
+        return ProcessProbe::Unknown;
+    }
+    ProcessProbe::Alive(None)
+}
+
+/// 返回 (是否遗留可归档, 是否明确为上次开机遗留)。
+fn assess_staleness(rec: &GateRecord, now_boot: &Option<String>) -> (bool, bool) {
+    if matches!((&rec.boot_uuid, now_boot), (Some(o), Some(c)) if o != c) {
+        return (true, true);
+    }
+    if rec.pid == 0 || i32::try_from(rec.pid).is_err() {
+        return (false, false);
+    }
+    match probe_process(rec.pid) {
+        ProcessProbe::Dead => (true, false),
+        ProcessProbe::Alive(Some(actual)) => match rec.process_start_usec {
+            Some(recorded) if actual != recorded => (true, false),
+            _ => (false, false),
+        },
+        ProcessProbe::Alive(None) | ProcessProbe::Unknown => (false, false),
+    }
+}
+
+fn sanitize_plan_id(plan_id: &str) -> &str {
+    if !plan_id.is_empty()
+        && plan_id.len() <= 64
+        && plan_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        plan_id
+    } else {
+        "invalid-plan"
+    }
+}
 
 pub struct MutationGate { gate_dir: PathBuf }
 
@@ -26,14 +128,37 @@ impl MutationGate {
     pub fn new(state_dir: impl Into<PathBuf>) -> Result<Self> { Ok(Self { gate_dir: ensure_private_dir(&state_dir.into())? }) }
     fn active_path(&self) -> PathBuf { self.gate_dir.join("active-mutation.json") }
 
+    fn build_archive_path(&self, old: &GateRecord) -> Result<PathBuf> {
+        let dir = ensure_private_dir(&self.gate_dir.join("archived-gates"))?;
+        let safe_id = sanitize_plan_id(&old.plan_id);
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let mut rand_bytes = [0u8; 4];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut rand_bytes);
+        let target = dir.join(format!("{safe_id}-{}-{nanos}-{}.json", old.claimed_at, hex::encode(rand_bytes)));
+        if target.parent() != Some(dir.as_path()) {
+            return Err(SecurityError::InvalidPath("归档路径超出锁目录。".into()));
+        }
+        Ok(target)
+    }
+
     pub fn inspect(&self) -> Result<GateStatus> {
         let p = self.active_path();
         if !p.exists() { return Ok(GateStatus { locked: false, stale_from_previous_boot: false, plan_id: None, job_id: None, reason: None }); }
         let rec: GateRecord = serde_json::from_slice(&secure_read(&p)?)?;
-        let stale = matches!((&rec.boot_uuid, &current_boot_uuid()), (Some(o), Some(c)) if o != c);
+        let (stale, from_prev_boot) = assess_staleness(&rec, &current_boot_uuid());
+        let reason = if from_prev_boot {
+            "检测到上次开机遗留占用，将在下次修改前自动归档。"
+        } else if stale {
+            "检测到持锁进程已退出，将在下次修改前自动归档。"
+        } else {
+            "存在未结算修改任务，同次开机期间暂不允许并发修改。"
+        };
         Ok(GateStatus {
-            locked: !stale, stale_from_previous_boot: stale, plan_id: Some(rec.plan_id), job_id: Some(rec.job_id),
-            reason: Some(if stale { "检测到上次开机遗留占用，将在下次修改前自动归档。".into() } else { "存在未结算修改任务，同次开机期间暂不允许并发修改。".into() }),
+            locked: !stale,
+            stale_from_previous_boot: from_prev_boot,
+            plan_id: Some(rec.plan_id),
+            job_id: Some(rec.job_id),
+            reason: Some(reason.into()),
         })
     }
 
@@ -45,13 +170,26 @@ impl MutationGate {
         let (p, now_boot) = (self.active_path(), current_boot_uuid());
         if p.exists() {
             let old: GateRecord = serde_json::from_slice(&secure_read(&p)?)?;
-            if matches!((&old.boot_uuid, &now_boot), (Some(o), Some(c)) if o != c) {
-                fs::rename(&p, ensure_private_dir(&self.gate_dir.join("archived-gates"))?.join(format!("{}-{}.json", old.plan_id, old.claimed_at)))?;
+            let (stale, _) = assess_staleness(&old, &now_boot);
+            if stale {
+                fs::rename(&p, self.build_archive_path(&old)?)?;
             } else {
                 return Err(SecurityError::MutationBlocked(format!("任务 {}（计划 {}）尚未结算。", old.job_id, old.plan_id)));
             }
         }
-        let rec = GateRecord { uid: current_uid(), pid: std::process::id(), boot_uuid: now_boot, plan_id: plan_id.into(), job_id: job_id.into(), claimed_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) };
+        let process_start_usec = match probe_process(std::process::id()) {
+            ProcessProbe::Alive(t) => t,
+            _ => None,
+        };
+        let rec = GateRecord {
+            uid: current_uid(),
+            pid: std::process::id(),
+            boot_uuid: now_boot,
+            plan_id: plan_id.into(),
+            job_id: job_id.into(),
+            claimed_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            process_start_usec,
+        };
         let encoded = serde_json::to_vec(&rec)?;
         let mut lock_file = match create_exclusive_file(&p) {
             Ok(f) => f,
@@ -136,6 +274,59 @@ mod tests {
         assert!(gate.inspect().unwrap().locked && gate.claim("p2", "j2").is_err());
         lease.release().unwrap();
         assert!(!gate.inspect().unwrap().locked);
+    }
+
+    #[test]
+    fn stale_gate_archives_dead_pid_and_pid_reuse_with_safe_unique_names() {
+        let dir = tempdir().unwrap();
+        let gate_dir = dir.path().join("gate");
+        let gate = MutationGate::new(&gate_dir).unwrap();
+        let active = gate.active_path();
+
+        let write_private = |bytes: &[u8]| {
+            use std::os::unix::fs::PermissionsExt;
+            fs::write(&active, bytes).unwrap();
+            fs::set_permissions(&active, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+
+        // 1. 旧格式锁记录（无 processStartUsec）且同次 bootUuid，但 PID 已不存在
+        let old_dead = serde_json::json!({
+            "uid": current_uid(),
+            "pid": 99999999,
+            "bootUuid": current_boot_uuid(),
+            "planId": "../escape",
+            "jobId": "old-job",
+            "claimedAt": 1700000000u64,
+        });
+        write_private(&serde_json::to_vec(&old_dead).unwrap());
+        let st = gate.inspect().unwrap();
+        assert!(!st.locked && !st.stale_from_previous_boot);
+        let lease = gate.claim("port-stop", "j-new-1").unwrap();
+        let archived_dir = gate_dir.join("archived-gates");
+        let entries: Vec<_> = fs::read_dir(&archived_dir).unwrap().flatten().collect();
+        assert_eq!(entries.len(), 1);
+        let fname = entries[0].file_name().to_string_lossy().into_owned();
+        assert!(fname.starts_with("invalid-plan-1700000000-"), "unexpected archive name: {fname}");
+        lease.release().unwrap();
+
+        // 2. PID 存活但 processStartUsec 不匹配（模拟 PID 复用），连续两次归档 port-stop 不覆盖
+        for idx in 0..2 {
+            let reused = GateRecord {
+                uid: current_uid(),
+                pid: std::process::id(),
+                boot_uuid: current_boot_uuid(),
+                plan_id: "port-stop".into(),
+                job_id: format!("old-reuse-{idx}"),
+                claimed_at: 1700000001,
+                process_start_usec: Some(1),
+            };
+            write_private(&serde_json::to_vec(&reused).unwrap());
+            assert!(!gate.inspect().unwrap().locked);
+            let lease = gate.claim("port-stop", &format!("j-reuse-{idx}")).unwrap();
+            lease.release().unwrap();
+        }
+        let all_archived: Vec<_> = fs::read_dir(&archived_dir).unwrap().flatten().collect();
+        assert_eq!(all_archived.len(), 3);
     }
 
     #[test]
