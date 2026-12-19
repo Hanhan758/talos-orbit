@@ -4,7 +4,7 @@
 
 **macOS 14 及以上 · Apple Silicon · SwiftUI + Rust**
 
-[下载 v2.4.1（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.4.1/TALOS-Orbit-2.4.1-arm64.zip) · [SHA-256 校验文件](https://github.com/Hanhan758/talos-orbit/releases/download/v2.4.1/TALOS-Orbit-2.4.1-arm64.zip.sha256) · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.4.1) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
+[下载最新版（Apple Silicon ZIP）](https://github.com/Hanhan758/talos-orbit/releases/latest) · [安装与校验](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
 
 ![Orbit 浅色概览，磁盘容量圆环、系统活动与存储体检入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/09-overview-light.png)
 
@@ -140,19 +140,15 @@
 
 ### 下载应用
 
-1. 从 [GitHub Release](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.4.1) 下载 `TALOS-Orbit-2.4.1-arm64.zip`。
-2. 在下载目录运行下方命令，将输出与[发行页](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.4.1)上的 SHA-256 对照。若不一致，请勿打开。
+1. 打开 [最新发布](https://github.com/Hanhan758/talos-orbit/releases/latest)，在 Assets 中下载同一版本的 `TALOS-Orbit-<版本>-arm64.zip` 和对应的 `.zip.sha256` 文件。不要选 GitHub 自动生成的 Source code。
+2. 把两个文件放在同一目录，在该目录运行下方命令（把示例文件名替换为实际下载的校验文件名）。只有输出 `OK` 才继续；校验不通过时请勿打开安装包。
 3. 升级前先在菜单栏退出 Orbit。解压 ZIP，将 `TALOS Orbit.app` 拖到“应用程序”文件夹。
 
 ```sh
-shasum -a 256 TALOS-Orbit-2.4.1-arm64.zip
-# 如已同时下载同名 .sha256 文件，也可以直接核验
-shasum -a 256 -c TALOS-Orbit-2.4.1-arm64.zip.sha256
+shasum -a 256 -c "TALOS-Orbit-<版本>-arm64.zip.sha256"
 ```
 
-本版安装包 SHA-256 为 `f749d4ed4e25175b0f8b42ad5be20b94b078841db5901e8cf6e1d5fbd4dc4883`。
-
-本版主程序与引擎使用本地 ad-hoc 签名，已启用 Hardened Runtime。未使用 Developer ID，未经过 Apple 公证。macOS 可能阻止首次启动。如果系统无法验证来源，请核对下载地址和摘要，或按下方说明从源码构建。
+签名和公证状态以对应版本的发布说明为准。如果 macOS 无法验证来源，请核对下载地址和摘要，或按下方说明从源码构建。
 
 ### Homebrew
 
