@@ -300,11 +300,7 @@ final class EngineClient: @unchecked Sendable {
                         }
                     }
                 }
-                errP.fileHandleForReading.readabilityHandler = { h in
-                    consumeStderr(h.availableData)
-                }
                 defer {
-                    errP.fileHandleForReading.readabilityHandler = nil
                     self.lock.withLock {
                         _ = self.running.removeValue(forKey: jobId)
                         _ = self.cancelledJobs.remove(jobId)
@@ -320,13 +316,21 @@ final class EngineClient: @unchecked Sendable {
                     return nil
                 }
                 if let launchError { cont.resume(throwing: launchError); return }
+                // stderr 只交给一个读者。先并行排空两个管道，再返回结果，避免最后一条进度或错误被吞掉。
+                let stderrDone = DispatchGroup()
+                DispatchQueue.global(qos: .userInitiated).async(group: stderrDone) {
+                    let reader = errP.fileHandleForReading
+                    while true {
+                        let chunk = reader.availableData
+                        guard !chunk.isEmpty else { break }
+                        consumeStderr(chunk)
+                    }
+                }
                 try? inP.fileHandleForWriting.write(contentsOf: stdinData)
                 try? inP.fileHandleForWriting.close()
                 let outData = outP.fileHandleForReading.readDataToEndOfFile()
                 proc.waitUntilExit()
-                // 进程退出后再排空一次 stderr，避免 readabilityHandler 尚未回调导致丢失最后几行错误
-                errP.fileHandleForReading.readabilityHandler = nil
-                consumeStderr(errP.fileHandleForReading.readDataToEndOfFile())
+                stderrDone.wait()
                 guard !outData.isEmpty else {
                     let wasCancelled = self.lock.withLock { self.cancelledJobs.contains(jobId) }
                     if wasCancelled {

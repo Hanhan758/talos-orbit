@@ -12,8 +12,7 @@ struct CleanBentoGridView: View {
     let onInspect: (PlanItem) -> Void
 
     private var columns: [GridItem] {
-        let count = width >= 880 ? 4 : (width >= 600 ? 3 : 2)
-        return Array(repeating: GridItem(.flexible(), spacing: OrbitSpace.s12), count: count)
+        OrbitTileLayout.grid(width: width - 2 * OrbitSpace.s20, items: max(items.count, 6), minimum: 204)
     }
 
     var body: some View {
@@ -25,64 +24,25 @@ struct CleanBentoGridView: View {
             }
             .padding(.horizontal, width < 720 ? OrbitSpace.s12 : OrbitSpace.s20)
             .padding(.top, OrbitSpace.s12)
-            .padding(.bottom, 108)
+            .padding(.bottom, OrbitSpace.s16)
         }
     }
 
     private func cacheTile(_ item: PlanItem) -> some View {
-        let canSelect = !item.protected && !readOnly
+        let canSelect = !item.protected
         let checked = !item.protected && selection.contains(item.id)
         let impact = CleanupImpact(item)
 
-        return VStack(alignment: .leading, spacing: OrbitSpace.s8) {
-            HStack(alignment: .top) {
-                RealObjectIconView(item: item, dark: isDark, theme: theme, size: 34)
-                Spacer(minLength: 4)
-                OrbitSelectionCell(canSelect: canSelect, checked: checked, theme: theme) {
-                    guard canSelect else { return }
-                    if !selection.insert(item.id).inserted { selection.remove(item.id) }
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(shortTitle(item.title))
-                    .font(.system(size: TalosTheme.typeBodySm, weight: .semibold))
-                    .foregroundStyle(theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(formatBytes(item.bytes))
-                    .font(.system(size: TalosTheme.typeTitleSm, weight: .bold, design: .rounded))
-                    .foregroundStyle(theme.textPrimary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-
-            HStack(spacing: OrbitSpace.s4) {
-                Circle()
-                    .fill(impact == .download ? theme.attention : (item.protected ? theme.textTertiary : theme.success))
-                    .frame(width: 5, height: 5)
-                Text(impact.rawValue)
-                    .font(.caption2)
-                    .foregroundStyle(impact == .download ? theme.attention : theme.textSecondary)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(theme.textTertiary)
-            }
+        return OrbitStorageTile(name: shortTitle(displayPath(item.title)), bytes: item.bytes,
+                                caption: impact.rawValue,
+                                captionColor: impact == .review || impact == .download ? theme.attention : theme.textSecondary,
+                                checked: checked, selectable: canSelect, readOnly: readOnly, theme: theme,
+                                inspect: { onInspect(item) }, toggle: {
+            guard canSelect && !readOnly else { return }
+            if !selection.insert(item.id).inserted { selection.remove(item.id) }
+        }) {
+            RealObjectIconView(item: item, dark: isDark, theme: theme, size: 36)
         }
-        .padding(OrbitSpace.s12)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 2, style: .continuous)
-                .fill(checked ? theme.subtle.opacity(0.65) : theme.raised)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 2, style: .continuous)
-                .stroke(checked ? theme.primaryBg.opacity(0.55) : theme.borderSubtle, lineWidth: checked ? 1.2 : 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 2, style: .continuous))
-        .onTapGesture { onInspect(item) }
     }
 
     private func shortTitle(_ raw: String) -> String {
@@ -116,7 +76,7 @@ struct CleanItemDetailSheet: View {
                 }
                 Spacer()
                 Button("完成", action: onClose)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OrbitPrimaryButton(theme: theme))
                     .controlSize(.small)
             }
 

@@ -69,23 +69,9 @@ private struct CleanupItemIcon: View {
     let size: CGFloat
     let theme: TalosTheme
 
-    private static let xcode = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.dt.Xcode")
-    private static let homebrew = Bundle.main.url(forResource: "brew", withExtension: "png", subdirectory: "DevToolLogos")
-        .flatMap { NSImage(contentsOf: $0) }
-
     var body: some View {
-        Group {
-            if item.category == "Xcode", let url = Self.xcode {
-                AppFileIconView(path: url.path, size: size)
-            } else if item.category == "Homebrew", let image = Self.homebrew {
-                Image(nsImage: image).resizable().interpolation(.high).scaledToFit()
-            } else {
-                Image(systemName: symbol)
-                    .font(.system(size: size * 0.76, weight: .regular))
-                    .foregroundStyle(theme.accent)
-            }
-        }
-        .frame(width: size, height: size).accessibilityHidden(true)
+        OperationIcon(image: InstalledArtwork.icon(item.path) ?? AiAppIconResolver.icon(for: item, dark: theme.isDark),
+                      fallback: symbol, size: size, theme: theme)
     }
 
     private var symbol: String {
@@ -121,12 +107,12 @@ struct CleanupTable: View {
                             if checked { selection.insert(item.id) } else { selection.remove(item.id) }
                         }
                     ))
-                    .toggleStyle(.checkbox).labelsHidden().disabled(readOnly)
+                    .toggleStyle(.orbitCheck).labelsHidden().disabled(readOnly)
                 }
             }.width(24)
             TableColumn("项目") { item in
                 HStack(spacing: 8) {
-                    CleanupItemIcon(item: item, size: 26, theme: theme)
+                    CleanupItemIcon(item: item, size: 40, theme: theme)
                     Text(displayPath(item.title)).lineLimit(2).truncationMode(.middle)
                 }
                 .frame(minHeight: 44)
@@ -141,6 +127,7 @@ struct CleanupTable: View {
             }.width(84)
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
+        .tint(theme.selectionFill)
         .onChange(of: items.map(\.id), initial: true) { _, ids in
             if !ids.contains(where: { $0 == inspectedID }) { inspectedID = ids.first }
         }
@@ -158,51 +145,51 @@ struct CleanupInspector: View {
     var body: some View {
         let impact = CleanupImpact(item)
         let chosen = selection.contains(item.id) && !item.protected
-        VStack(spacing: 12) {
+        VStack(spacing: OrbitSpace.s12) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    VStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: OrbitSpace.s12) {
+                    HStack(spacing: OrbitSpace.s8) {
                         if let artifact {
-                            OrbitRowBadge(icon: artifact.symbol, color: artifact.color)
-                        } else { CleanupItemIcon(item: item, size: 50, theme: theme) }
-                        Text(artifact?.project ?? displayPath(item.title)).font(.headline).multilineTextAlignment(.center)
-                        Text(formatBytes(item.bytes)).foregroundStyle(.secondary)
+                            ArtifactArtwork(item: item, identity: artifact, theme: theme)
+                        } else { CleanupItemIcon(item: item, size: 40, theme: theme) }
+                        VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+                            Text(artifact?.project ?? displayPath(item.title)).font(.headline)
+                                .lineLimit(2).truncationMode(.middle).help(displayPath(item.title))
+                            Text(formatBytes(item.bytes)).font(.callout.monospacedDigit()).foregroundStyle(theme.textSecondary)
+                        }
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 8)
                     Divider()
-                    Label(impact.rawValue, systemImage: impact.needsNetwork ? "arrow.down.circle" : "info.circle")
+                    Label(impact.rawValue, systemImage: item.protected ? "lock.fill" : impact.needsNetwork ? "arrow.down.circle" : "info.circle")
                         .font(.headline).foregroundStyle(impact.needsNetwork ? theme.attention : theme.textPrimary)
-                    if !item.protected || artifact == nil { Text(impact.note).lineSpacing(3) }
-                    if let reason = item.reason, !reason.isEmpty, artifact == nil || item.protected {
-                        Text(displayPath(reason)).font(.callout).foregroundStyle(.secondary)
+                    if !item.protected || artifact == nil { Text(impact.note).lineSpacing(OrbitSpace.s4) }
+                    if let reason = item.reason, !reason.isEmpty {
+                        Text(displayPath(reason)).font(.callout).foregroundStyle(theme.textSecondary)
                     }
                     if let path = item.path, !path.isEmpty {
                         Divider()
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("位置").foregroundStyle(.secondary)
-                            Text(displayPath(path)).textSelection(.enabled)
+                        VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+                            Text(displayPath(path)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             Button("在访达中显示") {
                                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                             }.buttonStyle(.link)
                         }.font(.callout)
                     }
                     if artifact == nil {
-                    Divider()
-                    Label(item.protected ? "受保护" : item.selectedByDefault ? "此项默认勾选" : "此项默认不选",
-                          systemImage: item.protected ? "lock.fill" : item.selectedByDefault ? "checkmark.circle" : "minus.circle")
-                        .font(.callout).foregroundStyle(.secondary)
+                        Divider()
+                        Label(item.protected ? "受保护" : item.selectedByDefault ? "默认勾选" : "默认不选",
+                              systemImage: item.protected ? "lock.fill" : item.selectedByDefault ? "checkmark.circle" : "minus.circle")
+                            .font(.callout).foregroundStyle(theme.textSecondary)
                     }
-                }.padding(.horizontal, 16).padding(.top, 16)
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }.id(item.id)
             if artifact == nil || !item.protected {
-            Button(chosen ? "移出清单" : "加入清单") {
-                guard !item.protected, !readOnly else { return }
-                if chosen { selection.remove(item.id) } else { selection.insert(item.id) }
-            }
-            .disabled(item.protected || readOnly)
-            .controlSize(.large).padding(.bottom, 16)
+                Button(chosen ? "移出清单" : "加入清单") {
+                    guard !item.protected, !readOnly else { return }
+                    if chosen { selection.remove(item.id) } else { selection.insert(item.id) }
+                }
+                .disabled(item.protected || readOnly)
             }
         }
-        .background(.regularMaterial)
+        .talosCard(theme, padding: OrbitSpace.s12)
     }
 }

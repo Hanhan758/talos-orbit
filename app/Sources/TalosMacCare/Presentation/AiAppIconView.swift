@@ -14,6 +14,8 @@ enum AiAppIconResolver {
         "chatgpt": ["ChatGPT"],
         "claude-desktop": ["Claude"],
         "claude-code": ["Claude"],
+        "gemini-cli": ["Gemini"],
+        "grok-bot": ["Grok Bot"],
         "kimi": ["Kimi", "Kimi Desktop"],
         "deepseek-desktop": ["DeepSeek"],
         "qwen-desktop": ["Qwen", "Tongyi", "通义千问"],
@@ -97,10 +99,9 @@ enum AiAppIconResolver {
 
     private static let planKeywordToDevLogo: [(String, String)] = [
         ("codex", "codex.svg"),
-        ("openai", "codex.svg"),
         ("claude", "claude.png"),
-        ("npm", "npm.png"),
         ("pnpm", "pnpm.png"),
+        ("npm", "npm.png"),
         ("bun", "bun.png"),
         ("cargo", "cargo.png"),
         ("rust", "rustc.png"),
@@ -129,7 +130,7 @@ enum AiAppIconResolver {
 
     @MainActor
     static func icon(for item: PlanItem, dark: Bool) -> NSImage? {
-        let cacheKey = "plan|\(item.metadata?.ruleId ?? "")|\(item.title)|\(dark ? "d" : "l")"
+        let cacheKey = "plan|\(item.metadata?.appId ?? "")|\(item.metadata?.ruleId ?? "")|\(item.path ?? "")|\(item.title)|\(dark ? "d" : "l")"
         if let hit = cache[cacheKey] { return hit }
         let resolved = resolvePlanItem(item: item, dark: dark)
         if let resolved { cache[cacheKey] = resolved }
@@ -144,6 +145,7 @@ enum AiAppIconResolver {
                let img = NSImage(contentsOf: url) { return img }
         }
 
+        if let icon = bundleIcon(profile.displayName) { return icon }
         var names = appBundleCandidates[profile.id] ?? []
         names.append(profile.displayName)
         if let appIcon = findInstalledAppIcon(names: names) { return appIcon }
@@ -156,6 +158,10 @@ enum AiAppIconResolver {
 
     @MainActor
     private static func resolvePlanItem(item: PlanItem, dark: Bool) -> NSImage? {
+        if let app = item.metadata?.appId {
+            if let file = devToolLogoCandidates[app], let image = loadDevToolLogo(fileName: file) { return image }
+            if let names = appBundleCandidates[app], let icon = findInstalledAppIcon(names: names) { return icon }
+        }
         let haystack = [item.title, item.category, item.path ?? "", item.metadata?.ruleId ?? "", item.metadata?.appId ?? ""]
             .joined(separator: " ")
             .lowercased()
@@ -163,19 +169,18 @@ enum AiAppIconResolver {
         // 1. 尝试直接通过路径末段作为 Bundle ID 查真实 App（如 com.openai.codex / com.google.Chrome）
         if let path = item.path {
             let leaf = URL(fileURLWithPath: path).lastPathComponent
-            if leaf.contains("."), let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: leaf) {
-                return NSWorkspace.shared.icon(forFile: appURL.path)
-            }
+            if let icon = bundleIcon(leaf) { return icon }
             if let appIcon = findInstalledAppIcon(names: [leaf]) { return appIcon }
         }
 
         // 2. 匹配已知 macOS 应用名
-        for (kw, appName) in planKeywordToApp where haystack.contains(kw) {
+        let words = Set(haystack.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        for (kw, appName) in planKeywordToApp where words.contains(kw) || (kw.contains(" ") && haystack.contains(kw)) {
             if let appIcon = findInstalledAppIcon(names: [appName]) { return appIcon }
         }
 
         // 3. 匹配包内官方 DevToolLogos
-        for (kw, file) in planKeywordToDevLogo where haystack.contains(kw) {
+        for (kw, file) in planKeywordToDevLogo where words.contains(kw) || (kw.contains("-") && haystack.contains(kw)) {
             if let img = loadDevToolLogo(fileName: file) { return img }
         }
 
@@ -189,14 +194,26 @@ enum AiAppIconResolver {
         return nil
     }
 
+    @MainActor
+    private static func bundleIcon(_ id: String) -> NSImage? {
+        guard id.contains("."), !id.contains("/"), !id.contains(" ") else { return nil }
+        let ids = id.hasSuffix(".launcher") ? [id, String(id.dropLast(".launcher".count))] : [id]
+        for candidate in ids {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: candidate),
+               let icon = InstalledArtwork.icon(url.path, identity: candidate) { return icon }
+        }
+        return nil
+    }
+
+    @MainActor
     private static func findInstalledAppIcon(names: [String]) -> NSImage? {
         let roots = ["/Applications", NSHomeDirectory() + "/Applications", "/System/Applications"]
         let fm = FileManager.default
         for root in roots {
-            for name in names where !name.isEmpty {
+            for name in names where !name.isEmpty && !name.contains("/") {
                 let candidate = "\(root)/\(name).app"
-                if fm.fileExists(atPath: candidate) {
-                    return NSWorkspace.shared.icon(forFile: candidate)
+                if fm.fileExists(atPath: candidate), let icon = InstalledArtwork.icon(candidate) {
+                    return icon
                 }
             }
         }
@@ -209,6 +226,7 @@ enum AiAppIconResolver {
             if FileManager.default.fileExists(atPath: bundled.path),
                let img = NSImage(contentsOf: bundled) { return img }
         }
+        guard Bundle.main.bundleURL.pathExtension != "app" else { return nil }
         let devPath = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             .appendingPathComponent("Resources/DevToolLogos/\(fileName)")
         if FileManager.default.fileExists(atPath: devPath.path),
@@ -220,7 +238,7 @@ enum AiAppIconResolver {
 struct AiAppIconView: View {
     let profile: AiAppProfile
     let dark: Bool
-    var size: CGFloat = 38
+    var size: CGFloat = OrbitArtworkSize.tile
 
     var body: some View {
         if let img = AiAppIconResolver.icon(for: profile, dark: dark) {
@@ -247,7 +265,7 @@ struct RealObjectIconView: View {
     let item: PlanItem
     let dark: Bool
     let theme: TalosTheme
-    var size: CGFloat = 34
+    var size: CGFloat = OrbitArtworkSize.tile
 
     var body: some View {
         if let img = AiAppIconResolver.icon(for: item, dark: dark) {

@@ -17,6 +17,8 @@ pub struct ProgressEvent {
     pub total: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     pub timestamp: String,
@@ -98,7 +100,7 @@ pub struct FileSnapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum ItemStatus { Success, Skipped, Failed, Cancelled, Partial }
+pub enum ItemStatus { Success, Skipped, Failed, Cancelled, Partial, Handoff }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

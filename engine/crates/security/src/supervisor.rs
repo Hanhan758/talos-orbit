@@ -90,6 +90,16 @@ pub fn run_supervised(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<SupervisedOutput> {
+    run_supervised_limited(cmd,timeout,cancelled,STDOUT_LIMIT)
+}
+
+/// 大型版本索引调用者多保留一个字节，用于识别并拒绝截断的响应。
+pub fn run_supervised_limited(
+    cmd: &mut Command,
+    timeout: Duration,
+    cancelled: &AtomicBool,
+    stdout_limit: usize,
+) -> Result<SupervisedOutput> {
     if cancelled.load(Ordering::Acquire) {
         return Ok(SupervisedOutput::Cancelled { settled: true });
     }
@@ -108,7 +118,7 @@ pub fn run_supervised(
                 return Ok(None);
             }
             if !done.0 {
-                done.0 = drain(&mut out, &mut stdout, STDOUT_LIMIT)?;
+                done.0 = drain(&mut out, &mut stdout, stdout_limit)?;
             }
             if !done.1 {
                 done.1 = drain(&mut err, &mut stderr, STDERR_LIMIT)?;

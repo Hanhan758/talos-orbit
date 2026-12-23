@@ -7,7 +7,6 @@ enum SidebarPage: Hashable {
     var sidebarItem: SidebarPage {
         switch self {
         case .apps(.orphans), .apps(.startup): .apps(.uninstall)
-        case .apps(.updates): .apps(.devTools)
         default: self
         }
     }
@@ -64,7 +63,12 @@ enum AppsSubTab: String, CaseIterable, Identifiable {
 
 struct EngineErrorBody: Decodable { let code, message: String; let retryable: Bool? }
 struct EngineResponse<T: Decodable>: Decodable { let ok: Bool; let protocolVersion: Int; let operation: String; let jobId: String?; let generatedAt: String; let data: T?; let error: EngineErrorBody? }
-struct ProgressEvent: Decodable { let type, jobId, phase, timestamp: String; let sequence, completed, total: UInt64; let currentTitle, message: String? }
+struct ProgressEvent: Decodable {
+    let type, jobId, phase, timestamp: String
+    let sequence, completed, total: UInt64
+    let currentTitle, message: String?
+    var itemId: String? = nil
+}
 struct GateStatus: Decodable { let locked, staleFromPreviousBoot: Bool; let planId, jobId, reason: String? }
 
 struct SystemStatusSnapshot: Decodable {
@@ -198,6 +202,9 @@ struct UserSettingsPayload: Decodable { let customProtectedPaths: [String] }
 
 struct PlanItemMetadata: Decodable {
     let targetVersion, currentVersion, token, provider: String?
+    var updateId, tool, source: String?
+    var iconPath, ownerPath, bundleId: String?
+    var executor, actionKind, actionProvider, actionDetail, condition: String?
     var ruleId: String? = nil
     var sourcePath, sha256: String?
     var fileBytes: UInt64? = nil
@@ -213,12 +220,13 @@ struct PlanItem: Decodable, Identifiable {
 }
 struct PlanPayload: Decodable, Identifiable {
     let planId, kind, effect: String; let expiresInSecs, totalBytes: UInt64; let items: [PlanItem]; let warnings: [String]
+    var findings: [UpdateFinding]?
     var id: String { planId }
     var effectSummary: String {
         switch effect {
         case "deduplicate": "使用 APFS 写时复制保留两个独立路径。将再次核对内容与权限，修改任一文件不会改动另一份。"
         case "trash": "所选项目会安全移入废纸篓，可在 Finder 随时恢复。"
-        case "update": "由本机 Homebrew 执行版本绑定更新；更新前请退出对应应用。"
+        case "update": "先核对来源、版本和运行状态。复核或下载失败时跳过该项，取消或安装状态不明时停止。"
         case "enable-startup": "仅启用所选的当前用户域启动项，并核实持久状态。"
         case "disable-startup": "仅停用所选的当前用户域启动项（不删除 plist），并核实持久状态。"
         default: "仅执行你已勾选确认的项目。"
@@ -227,7 +235,7 @@ struct PlanPayload: Decodable, Identifiable {
 }
 struct ExecutionItemResult: Decodable, Identifiable {
     let id, title, status, message: String; let bytes: UInt64
-    var statusLabel: String { switch status { case "success": "已完成"; case "skipped": "已跳过"; case "cancelled": "已停止"; case "partial": "部分完成"; default: "失败" } }
+    var statusLabel: String { switch status { case "success": "已完成"; case "handoff": "待原渠道确认"; case "skipped": "已跳过"; case "cancelled": "已停止"; case "partial": "部分完成"; default: "失败" } }
 }
 struct ExecutionSummary: Decodable, Identifiable {
     let planId, kind, journalPath: String; let results: [ExecutionItemResult]

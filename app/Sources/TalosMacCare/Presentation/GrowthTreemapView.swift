@@ -1,12 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// 存储体检 → 增长趋势：面积比例热力矩阵（消灭 12 行平铺文本，无变化项自动折叠，点击方块展开详情）
+/// 变化最大的两个位置优先显示。无基准、下降和不变分别标识。
 struct GrowthTreemapView: View {
     let rows: [InsightRow]
     let theme: TalosTheme
     @State private var inspectedRow: InsightRow?
-    @State private var expandCalm = false
+    @State private var expandCalm: Bool?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var growing: [InsightRow] {
         rows.filter { ($0.delta ?? 0) > 0 }.sorted { ($0.delta ?? 0) > ($1.delta ?? 0) }
@@ -24,34 +25,24 @@ struct GrowthTreemapView: View {
                         .frame(maxWidth: .infinity, minHeight: 180)
                 } else {
                     if !growing.isEmpty {
-                        // Top 2 增长大户并排大块，直观突出谁吃掉了空间
-                        let topTwo = Array(growing.prefix(2))
-                        let rest = Array(growing.dropFirst(2))
-
-                        HStack(spacing: OrbitSpace.s12) {
-                            ForEach(Array(topTwo.enumerated()), id: \.element.path) { idx, row in
-                                hotTile(row, rank: idx)
+                        let columns = min(growing.count, 2)
+                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: OrbitSpace.s12), count: columns),
+                                  alignment: .leading, spacing: OrbitSpace.s12) {
+                            ForEach(growing.prefix(2), id: \.path) { row in
+                                tile(row, prominent: true)
                             }
                         }
-
-                        if !rest.isEmpty {
-                            LazyVGrid(
-                                columns: [GridItem(.adaptive(minimum: 170), spacing: OrbitSpace.s12)],
-                                spacing: OrbitSpace.s12
-                            ) {
-                                ForEach(rest, id: \.path) { row in
-                                    mildTile(row)
-                                }
-                            }
+                        .frame(maxWidth: columns == 1 ? 440 : .infinity, alignment: .leading)
+                        if growing.count > 2 {
+                            tileGrid(Array(growing.dropFirst(2)))
                         }
                     }
-
-                    // 无变化项自动折叠成安静汇总砖，点击展开
                     if !calm.isEmpty {
                         calmSummaryTile
                     }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(OrbitSpace.s4)
         }
         .popover(item: Binding(
@@ -62,126 +53,89 @@ struct GrowthTreemapView: View {
         }
     }
 
-    private func hotTile(_ row: InsightRow, rank: Int) -> some View {
+    private func tileGrid(_ items: [InsightRow]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 208), spacing: OrbitSpace.s12)], spacing: OrbitSpace.s12) {
+            ForEach(items, id: \.path) { row in
+                tile(row, prominent: false)
+            }
+        }
+    }
+
+    private func tile(_ row: InsightRow, prominent: Bool) -> some View {
         let delta = row.delta ?? 0
+        let selected = inspectedRow?.path == row.path
+        let icon = row.delta == nil ? "calendar" : delta > 0 ? "arrow.up.right" : delta < 0 ? "arrow.down.right" : "equal"
+        let color = delta > 0 ? theme.attention : delta < 0 ? theme.success : theme.textSecondary
+        let trend = row.delta == nil ? "无基准" : delta == 0 ? "无变化" : (delta > 0 ? "+" : "−") + formatBytes(delta.magnitude)
         return Button { inspectedRow = row } label: {
-            VStack(alignment: .leading, spacing: OrbitSpace.s12) {
-                HStack {
+            VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+                HStack(spacing: OrbitSpace.s8) {
+                    InspectionBadge(path: row.path, symbol: icon, color: color, theme: theme)
                     Text(row.title)
                         .font(.system(size: TalosTheme.typeBodyMd, weight: .semibold))
                         .foregroundStyle(theme.textPrimary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "arrow.up.right")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(theme.attention)
+                        .lineLimit(2).truncationMode(.middle)
+                    Spacer(minLength: 0)
+                    if row.level == "warning" || row.level == "review" {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(theme.attention).accessibilityLabel("需复核")
+                    }
                 }
-                Spacer(minLength: 0)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("+\(formatBytes(UInt64(max(delta, 0))))")
-                        .font(.system(size: rank == 0 ? 22 : 19, weight: .bold, design: .rounded))
-                        .foregroundStyle(theme.attention)
-                        .monospacedDigit()
-                    Text("总计 \(formatBytes(row.bytes))")
-                        .font(.caption)
-                        .foregroundStyle(theme.textSecondary)
-                        .monospacedDigit()
-                }
-            }
-            .padding(OrbitSpace.s16)
-            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 112, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 4, style: .continuous)
-                    .fill(theme.attentionSurface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 4, style: .continuous)
-                    .stroke(theme.attention.opacity(rank == 0 ? 0.45 : 0.25), lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func mildTile(_ row: InsightRow) -> some View {
-        let delta = row.delta ?? 0
-        return Button { inspectedRow = row } label: {
-            VStack(alignment: .leading, spacing: OrbitSpace.s8) {
-                Text(row.title)
-                    .font(.system(size: TalosTheme.typeBodySm, weight: .semibold))
-                    .foregroundStyle(theme.textPrimary)
-                    .lineLimit(1)
-                HStack(alignment: .firstTextBaseline) {
-                    Text("+\(formatBytes(UInt64(max(delta, 0))))")
-                        .font(.system(size: 15, weight: .bold, design: .rounded))
-                        .foregroundStyle(theme.attention)
-                        .monospacedDigit()
-                    Spacer(minLength: 4)
-                    Text(formatBytes(row.bytes))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(theme.textSecondary)
-                }
-            }
-            .padding(OrbitSpace.s12)
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: TalosTheme.radiusControl, style: .continuous)
-                    .fill(theme.raised)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: TalosTheme.radiusControl, style: .continuous)
-                    .stroke(theme.borderSubtle, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var calmSummaryTile: some View {
-        let calmTotal = calm.reduce(UInt64(0)) { $0 + $1.bytes }
-        return VStack(alignment: .leading, spacing: OrbitSpace.s8) {
-            Button { withAnimation(.snappy(duration: 0.2)) { expandCalm.toggle() } } label: {
-                HStack(spacing: OrbitSpace.s8) {
-                    Image(systemName: expandCalm ? "chevron.down" : "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(theme.textTertiary)
-                    Text("其余 \(calm.count) 项无变化")
-                        .font(.callout.weight(.medium))
-                        .foregroundStyle(theme.textSecondary)
-                    Text("· \(formatBytes(calmTotal))")
-                        .font(.callout.monospacedDigit())
-                        .foregroundStyle(theme.textTertiary)
-                    Spacer()
-                    Text(expandCalm ? "收起" : "点击展开")
-                        .font(.caption)
-                        .foregroundStyle(theme.textTertiary)
-                }
-                .padding(.horizontal, OrbitSpace.s16)
-                .padding(.vertical, OrbitSpace.s12)
-                .frame(maxWidth: .infinity)
-                .background(theme.well.opacity(0.7), in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            if expandCalm {
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 170), spacing: OrbitSpace.s8)],
-                    spacing: OrbitSpace.s8
-                ) {
-                    ForEach(calm, id: \.path) { row in
-                        Button { inspectedRow = row } label: {
-                            HStack {
-                                Text(row.title).font(.caption.weight(.medium)).foregroundStyle(theme.textPrimary).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(formatBytes(row.bytes)).font(.caption.monospacedDigit()).foregroundStyle(theme.textSecondary)
-                            }
-                            .padding(.horizontal, OrbitSpace.s12)
-                            .padding(.vertical, OrbitSpace.s8)
-                            .background(theme.raised, in: RoundedRectangle(cornerRadius: OrbitSpace.s8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: OrbitSpace.s8, style: .continuous).stroke(theme.borderSubtle, lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: OrbitSpace.s8) {
+                        change(trend, color: color, prominent: prominent)
+                        Spacer(minLength: 0)
+                        total(row.bytes)
+                    }
+                    VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+                        change(trend, color: color, prominent: prominent)
+                        total(row.bytes)
                     }
                 }
             }
+            .orbitTile(theme, selected: selected)
+        }
+        .buttonStyle(.plain)
+        .help(row.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint("查看容量、变化和路径")
+    }
+
+    private func change(_ value: String, color: Color, prominent: Bool) -> some View {
+        Text(value)
+            .font(.system(size: prominent ? TalosTheme.typeTitleLg : TalosTheme.typeBodyMd,
+                          weight: .semibold, design: .rounded))
+            .monospacedDigit().foregroundStyle(color).fixedSize()
+    }
+
+    private func total(_ bytes: UInt64) -> some View {
+        Text("总计 " + formatBytes(bytes))
+            .font(.system(size: TalosTheme.typeBodySm)).monospacedDigit()
+            .foregroundStyle(theme.textSecondary).fixedSize()
+    }
+
+    private var calmSummaryTile: some View {
+        let expanded = expandCalm ?? growing.isEmpty
+        let calmTotal = calm.reduce(UInt64(0)) { $0 + $1.bytes }
+        let caption = calm.allSatisfy { $0.delta == nil } ? "无基准" :
+            calm.allSatisfy { $0.delta == 0 } ? "无变化" : "其他位置"
+        return VStack(alignment: .leading, spacing: OrbitSpace.s12) {
+            Button {
+                withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { expandCalm = !expanded }
+            } label: {
+                HStack(spacing: OrbitSpace.s8) {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.right").accessibilityHidden(true)
+                    Text("\(caption) · \(calm.count) 项").fontWeight(.medium)
+                    Text(formatBytes(calmTotal)).monospacedDigit()
+                }
+                .font(.system(size: TalosTheme.typeBodySm))
+                .foregroundStyle(theme.textSecondary)
+                .frame(minHeight: TalosTheme.controlSm)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(expanded ? "收起" : "展开")
+            if expanded { tileGrid(calm) }
         }
     }
 
@@ -193,18 +147,17 @@ struct GrowthTreemapView: View {
                 Text(formatBytes(row.bytes)).font(.callout.weight(.semibold)).monospacedDigit()
             }
             if let delta = row.delta, delta != 0 {
-                Text("周期变化：\(delta > 0 ? "+" : "-")\(formatBytes(UInt64(abs(delta))))")
-                    .font(.caption)
+                Text("周期变化：\(delta > 0 ? "+" : "-")\(formatBytes(delta.magnitude))")
+                    .font(.system(size: TalosTheme.typeBodySm))
                     .foregroundStyle(delta > 0 ? theme.attention : theme.success)
             }
             if !row.detail.isEmpty {
-                Text(row.detail).font(.caption).foregroundStyle(theme.textSecondary)
+                Text(row.detail).font(.system(size: TalosTheme.typeBodySm)).foregroundStyle(theme.textSecondary)
             }
             Text(displayPath(row.path))
-                .font(.caption2.monospaced())
-                .foregroundStyle(theme.textTertiary)
-                .lineLimit(2)
-                .truncationMode(.middle)
+                .font(.system(size: TalosTheme.typeBodySm, design: .monospaced))
+                .foregroundStyle(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
             HStack {
                 Spacer()

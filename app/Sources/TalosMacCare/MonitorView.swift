@@ -16,16 +16,29 @@ struct MonitorView: View {
     private var historical: Bool { pinned != nil && samples.indices.contains(index) && samples[index].id == pinned }
 
     var body: some View {
-        VStack(spacing: 0) {
-            controls.padding(.horizontal, 22).padding(.vertical, 12)
+        GeometryReader { proxy in
+            dashboard(compact: proxy.size.width < 840 || proxy.size.height < 640)
+        }
+        .onChange(of: samples.first?.id) { _, _ in
+            // 固定的时刻移出窗口后恢复跟随，不能让选中态指向另一条记录。
+            if !historical { pinned = nil }
+        }
+        .sheet(isPresented: $showSamples) { sampleSheet }
+    }
+
+    private func dashboard(compact: Bool) -> some View {
+        let inset = compact ? OrbitSpace.s16 : OrbitSpace.s20
+        return VStack(spacing: 0) {
+            controls.padding(.horizontal, inset).padding(.vertical, compact ? OrbitSpace.s8 : OrbitSpace.s12)
             if let latest = samples.last {
                 let sample = samples[index]
                 let atPeak = historical && sample.id == peak?.id
-                HStack(spacing: 32) {
-                    MonitorDial(samples: samples, metric: metric, index: index, atPeak: atPeak, select: select)
-                    summary(sample, latest, atPeak: atPeak)
+                HStack(spacing: compact ? OrbitSpace.s16 : OrbitSpace.s24) {
+                    MonitorDial(samples: samples, metric: metric, index: index, atPeak: atPeak,
+                                compact: compact, theme: state.theme, select: select)
+                    summary(sample, latest, atPeak: atPeak, compact: compact)
                 }
-                .padding(.horizontal, 32).padding(.bottom, 6)
+                .padding(.horizontal, inset).padding(.bottom, OrbitSpace.s8)
                 Divider()
                 HStack {
                     Text(metric == .network ? "整机网络" : "高占用进程").font(.headline)
@@ -43,13 +56,13 @@ struct MonitorView: View {
                     Button { select(index + 1) } label: { Image(systemName: "chevron.right") }
                         .disabled(index >= samples.count - 1).accessibilityLabel("下一次采样")
                 }
-                .padding(.horizontal, 22).padding(.vertical, 10)
+                .padding(.horizontal, inset).padding(.vertical, OrbitSpace.s8)
                 if metric == .network {
                     if showNetworkTable {
                         networkTable
                     } else {
                         NetworkTrend(samples: samples, index: index, theme: state.theme, select: select)
-                            .padding(.horizontal, 22).padding(.top, 4).padding(.bottom, 18)
+                            .padding(.horizontal, inset).padding(.top, OrbitSpace.s4).padding(.bottom, OrbitSpace.s16)
                     }
                 } else {
                     processTable(sample.processes(metric))
@@ -64,11 +77,6 @@ struct MonitorView: View {
                 Spacer()
             }
         }
-        .onChange(of: samples.first?.id) { _, _ in
-            // 固定的时刻移出窗口后恢复跟随，不能让选中态指向另一条记录。
-            if !historical { pinned = nil }
-        }
-        .sheet(isPresented: $showSamples) { sampleSheet }
     }
 
     private var controls: some View {
@@ -102,31 +110,33 @@ struct MonitorView: View {
         pinned = samples[position].id
     }
 
-    private func summary(_ sample: MonitorSample, _ latest: MonitorSample, atPeak: Bool) -> some View {
+    private func summary(_ sample: MonitorSample, _ latest: MonitorSample, atPeak: Bool, compact: Bool) -> some View {
         let title = atPeak ? "峰值时的进程" : historical ? "该时刻的进程" : "占用最高的进程"
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: compact ? OrbitSpace.s8 : OrbitSpace.s12) {
             if metric == .network {
                 HStack(spacing: 12) {
                     rate("下载", icon: "arrow.down.circle.fill", color: state.theme.viz(3), bytes: sample.network.rxBytesPerSec)
                     rate("上传", icon: "arrow.up.circle.fill", color: state.theme.viz(2), bytes: sample.network.txBytesPerSec)
                 }.help("整机速率，随选中的采样变化")
             } else if let first = sample.processes(metric).first {
-                Text(title).font(.headline)
+                Text(title).font(.system(size: TalosTheme.typeBodySm)).foregroundStyle(state.theme.textSecondary)
                 HStack(spacing: 12) {
-                    ProcessIcon(process: first, size: 42)
+                    ProcessIcon(process: first, size: compact ? OrbitArtworkSize.compact : OrbitArtworkSize.tile)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(first.name).font(.title2.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                        Text("PID \(String(first.id))").foregroundStyle(.secondary)
+                        Text(first.name).font(.system(size: compact ? TalosTheme.typeTitleSm : TalosTheme.typeTitleMd, weight: .semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                        Text("PID \(String(first.id))").font(.system(size: TalosTheme.typeBodySm)).foregroundStyle(state.theme.textSecondary)
                     }
                     Spacer(minLength: 0)
                     Text(metric == .cpu ? percent(first.cpuPercent) : memorySize(first.memoryBytes))
-                        .font(.title2.monospacedDigit()).fixedSize()
+                        .font(.system(size: compact ? TalosTheme.typeTitleLg : TalosTheme.typeHeadlineMd,
+                                      weight: .semibold, design: .rounded)).monospacedDigit().fixedSize()
                 }.help(first.name)
             } else {
                 Text("本次采样未提供进程记录").foregroundStyle(.secondary)
             }
             Divider()
-            if metric != .network || historical {
+            if historical {
                 LabeledContent((state.isWatchingStatus ? "当前" : "暂停前") + " " + metric.measure,
                                value: latest.display(metric))
             }
@@ -139,23 +149,22 @@ struct MonitorView: View {
             case .network:
                 LabeledContent("主要接口", value: sample.network.activeInterface ?? "—")
             }
-            LabeledContent("当前采样间隔", value: "\((Double(state.monitorIntervalMs) / 1000.0).formatted()) 秒")
             HStack {
                 Button { showSamples = true } label: {
                     Label("最近 \(samples.count) 次采样", systemImage: "tablecells")
                 }.buttonStyle(.link)
                 Spacer()
-                Label(state.isWatchingStatus ? "正在采样" : "已暂停",
+                Label(state.isWatchingStatus ? "每 \((Double(state.monitorIntervalMs) / 1000.0).formatted()) 秒采样" : "已暂停",
                       systemImage: state.isWatchingStatus ? "waveform.path.ecg" : "pause.circle").foregroundStyle(.secondary)
             }
         }.monospacedDigit().frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func rate(_ label: String, icon: String, color: Color, bytes: UInt64) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: OrbitSpace.s4) {
             Label(label, systemImage: icon).foregroundStyle(color)
-            Text(formatRate(bytes)).font(.system(size: 21, weight: .semibold, design: .rounded))
-                .lineLimit(1).minimumScaleFactor(0.68)
+            Text(formatRate(bytes)).font(.system(size: TalosTheme.typeTitleLg, weight: .semibold, design: .rounded))
+                .lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -164,7 +173,7 @@ struct MonitorView: View {
         Table(processes) {
             TableColumn("进程名称") { item in
                 HStack(spacing: 10) {
-                    ProcessIcon(process: item, size: 24)
+                    ProcessIcon(process: item, size: OrbitArtworkSize.table)
                     Text(item.name).lineLimit(1).truncationMode(.middle).help(item.name)
                 }.padding(.vertical, 3)
             }
@@ -189,6 +198,7 @@ struct MonitorView: View {
         }
         .tableStyle(.inset(alternatesRowBackgrounds: true))
         .scrollContentBackground(.hidden)
+        .saturation(0)
     }
 
     private var sampleSheet: some View {
@@ -206,7 +216,8 @@ struct MonitorView: View {
                 TableColumn("上传") { Text(formatRate($0.network.txBytesPerSec)).monospacedDigit() }
             }
             .tableStyle(.inset(alternatesRowBackgrounds: true))
-            Text("选中一行后关闭窗口，可回看该次采样。").foregroundStyle(.secondary)
+            .saturation(0)
+            Label("选择采样后点“完成”回看", systemImage: "clock").font(.callout).foregroundStyle(.secondary)
         }.padding(20).frame(width: 640, height: 440)
     }
 
@@ -307,9 +318,8 @@ private struct ProcessIcon: View {
     var body: some View {
         Group {
             // 旧 PID 可能已经被复用。找不到同名应用时显示中性图标。
-            if let app = NSRunningApplication(processIdentifier: pid_t(clamping: process.id)),
-               app.localizedName == process.name, let icon = app.icon {
-                Image(nsImage: icon).resizable()
+            if let icon = InstalledArtwork.processIcon(pid: process.id, name: process.name) {
+                Image(nsImage: icon).resizable().scaledToFit()
             } else {
                 Image(systemName: "terminal").resizable().scaledToFit().foregroundStyle(.secondary)
             }
@@ -378,13 +388,18 @@ private struct MonitorDial: View {
     let metric: MonitorMetric
     let index: Int
     let atPeak: Bool
+    let compact: Bool
+    let theme: TalosTheme
     let select: (Int) -> Void
 
     var body: some View {
         let sample = samples[index]
+        // 保持绘制和命中使用同一组设计坐标，文字不随画布整体缩小。
+        let scale: CGFloat = compact ? 216 / 272 : 1
         let limit = metric == .network ? max(1, samples.peak(for: metric)?.reading(metric) ?? 0) : 100
         ZStack {
             Canvas { context, _ in
+                context.scaleBy(x: scale, y: scale)
                 for slot in 0..<MonitorSample.capacity {
                     let position = slot - (MonitorSample.capacity - samples.count)
                     func segment(to radius: CGFloat, _ color: Color) {
@@ -396,30 +411,33 @@ private struct MonitorDial: View {
                     segment(to: 112, .secondary.opacity(0.15))
                     guard samples.indices.contains(position) else { continue }
                     let level = min(max(samples[position].reading(metric) / limit, 0), 1)
-                    let color = position == index ? Color.orange : Color.blue.opacity(0.54 + 0.46 * level)
+                    let color = position == index ? theme.selectionFill : theme.viz(3).opacity(0.54 + 0.46 * level)
                     segment(to: 72 + 40 * level, color)
                     if position == index {
                         let dot = DialGeometry.point(slot: slot, radius: 121)
-                        context.fill(Path(ellipseIn: CGRect(x: dot.x - 3, y: dot.y - 3, width: 6, height: 6)), with: .color(color))
+                        context.fill(Path(ellipseIn: CGRect(x: dot.x - 4, y: dot.y - 4, width: 8, height: 8)), with: .color(color))
                     }
                 }
             }
-            VStack(spacing: 4) {
-                Text(metric.measure + (atPeak ? " 峰值" : "")).foregroundStyle(.secondary)
+            VStack(spacing: OrbitSpace.s4) {
+                Text(metric.measure + (atPeak ? " 峰值" : "")).foregroundStyle(theme.textSecondary)
                 Text(sample.display(metric))
-                    .font(.system(size: metric == .network ? 25 : 34, weight: .semibold, design: .rounded).monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.6)
-                Text(sample.clock).monospacedDigit().foregroundStyle(.secondary)
-            }.frame(width: 124)
+                    .font(.system(size: metric == .network ? (compact ? 20 : 24) : (compact ? 28 : 32),
+                                  weight: .semibold, design: .rounded).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.72)
+                Text(sample.clock).monospacedDigit().foregroundStyle(theme.textSecondary)
+            }.font(.system(size: TalosTheme.typeBodySm)).frame(width: compact ? 104 : 124)
             HStack {
                 if samples.count > 1 { Text(samples.first?.clock ?? "—") }
                 Spacer()
                 Text(samples.last?.clock ?? "—")
-            }.font(.caption.monospacedDigit()).foregroundStyle(.secondary).frame(width: 205).offset(y: 96)
+            }.font(.system(size: TalosTheme.typeBodySm).monospacedDigit()).foregroundStyle(theme.textSecondary)
+                .frame(width: 208 * scale).offset(y: 96 * scale)
         }
-        .frame(width: 272, height: 248).contentShape(Rectangle())
+        .frame(width: 272 * scale, height: 248 * scale).contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0).onChanged { input in
-            if let position = DialGeometry.index(at: input.location, count: samples.count), position != index {
+            let point = CGPoint(x: input.location.x / scale, y: input.location.y / scale)
+            if let position = DialGeometry.index(at: point, count: samples.count), position != index {
                 select(position)
             }
         })

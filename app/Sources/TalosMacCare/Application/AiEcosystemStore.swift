@@ -66,7 +66,7 @@ final class AiEcosystemStore: ObservableObject {
     }
 
     func markScanning() {
-        phase = .scanning(message: "正在扫描全部 AI 桌面端、智能体与本地模型占用…")
+        phase = .scanning(message: "正在扫描 AI 应用与模型…")
     }
 
     func apply(report: AiAssetAuditReport) {

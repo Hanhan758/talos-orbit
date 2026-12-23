@@ -21,8 +21,9 @@ struct AppsView: View {
     }
 
     @ObservedObject var state: AppState
-    @State private var showAppGrid = false
+    @State private var showAppGrid = true
     @State private var portSearch = ""
+    @State private var updateSearch = ""
     @State private var applicationStatus: AppInventoryStatus?
     @State private var startupStatus: AppInventoryStatus?
     @State private var portStatus: AppInventoryStatus?
@@ -43,18 +44,26 @@ struct AppsView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            toolbar.padding(.horizontal, 20).padding(.vertical, 14)
+            toolbar.padding(.horizontal, OrbitSpace.s24).padding(.vertical, OrbitSpace.s12)
             if isLoading {
                 TalosBallLoadingView(title: loadingTitle, isDark: state.isDarkMode, ballSize: 156, theme: t)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 switch state.appsSubTab {
                 case .uninstall: uninstallPane
-                case .orphans: planPane(state.orphansPlan, selection: $state.selectedOrphanIds, updates: false)
+                case .orphans: orphanPane(state.orphansPlan, selection: $state.selectedOrphanIds)
                 case .devTools: devToolsPane
                 case .ports: portsPane
                 case .startup: startupPane
-                case .updates: planPane(state.updatesPlan, selection: $state.selectedUpdateIds, updates: true)
+                case .updates:
+                    if let plan = state.updatesPlan, let report = state.updateReport {
+                        UpdateCenter(report: report, warnings: plan.warnings, search: updateSearch,
+                                     selection: $state.selectedUpdateIds, readOnly: readOnly, theme: t,
+                                     confirm: state.openUpdatesConfirm, individual: state.openIndividualUpdate)
+                            .id(plan.planId)
+                    } else {
+                        emptyView("尚无更新结果", note: "使用右上角的按钮联网检查系统、应用和开发工具。")
+                    }
                 }
             }
         }
@@ -114,7 +123,7 @@ struct AppsView: View {
         case .devTools: "正在检测开发工具版本…"
         case .ports: "正在读取监听端口…"
         case .startup: "正在检查当前用户的启动项…"
-        case .updates: "正在检查 Homebrew 更新…"
+        case .updates: "正在联网核对系统、应用和开发工具版本…"
         }
     }
 
@@ -140,18 +149,25 @@ struct AppsView: View {
                 Spacer()
                 TextField("搜索端口、进程或 PID", text: $portSearch)
                     .textFieldStyle(.roundedBorder).frame(width: 204)
-            } else if state.selectedPage.sidebarItem == .apps(.devTools) {
-                Picker("开发工具", selection: $state.appsSubTab) {
-                    Text("工具 \(state.devTools.count)").tag(AppsSubTab.devTools)
-                    Text(state.updatesPlan.map { "更新 \($0.items.count)" } ?? "更新").tag(AppsSubTab.updates)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                Spacer()
-                if state.appsSubTab == .devTools {
-                    Button("检查更新", systemImage: "arrow.down.circle") {
-                        if state.updatesPlan != nil { state.scanAppUpdates() }
-                        state.appsSubTab = .updates
-                    }.disabled(state.isScanningUpdates)
+            } else if state.appsSubTab == .updates {
+                if let report = state.updateReport {
+                    Text("\(report.availableCount) 项可更新").font(.title3.weight(.semibold)).monospacedDigit()
+                    let total = report.sections.values.reduce(0) { $0 + $1.count }
+                    Text("已检查 \(total) 项").font(.callout).foregroundStyle(t.textSecondary)
+                } else {
+                    Text("系统、应用与工具").font(.headline)
                 }
+                Spacer()
+                TextField("搜索软件或来源", text: $updateSearch)
+                    .textFieldStyle(.roundedBorder).frame(width: 204)
+            } else if state.appsSubTab == .devTools {
+                Text("\(state.devTools.count) 个工具").font(.title3.weight(.semibold))
+                Spacer()
+                Button("联网检查更新", systemImage: "arrow.down.circle") {
+                    if state.updatesPlan != nil { state.scanAppUpdates() }
+                    state.appsSubTab = .updates
+                }.disabled(state.isScanningUpdates)
+                .help("向系统、厂商和公开软件源查询可用版本，不会自动安装。")
             } else {
                 Picker("应用管理", selection: $state.appsSubTab) {
                     Text("应用").tag(AppsSubTab.uninstall)
@@ -227,14 +243,14 @@ struct AppsView: View {
         } else {
             rows(apps, id: \.path) { app in
                 HStack(spacing: 12) {
-                    AppFileIconView(path: app.path, size: 40)
+                    AppFileIconView(path: app.path, size: OrbitArtworkSize.tile)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(app.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                         HStack(spacing: 6) {
                             if app.running {
                                 Label("运行中", systemImage: "play.fill").foregroundStyle(t.success)
                             }
-                            Text(app.version)
+                            Text(VersionDisplay.short(app.version)).help(app.version).accessibilityLabel(app.version)
                         }.font(caption).foregroundStyle(t.textSecondary).lineLimit(1)
                     }
                     Spacer()
@@ -243,7 +259,7 @@ struct AppsView: View {
                         toggleApp(path: app.path)
                     }
                 }
-                .help("\(app.name) · \(app.bundleId)\n\(app.protectedReason ?? displayPath(app.path))")
+                .help("\(app.name) · \(app.bundleId) · \(app.version)\n\(app.protectedReason ?? displayPath(app.path))")
             }
         }
         if !chosen.isEmpty {
@@ -257,7 +273,7 @@ struct AppsView: View {
                 Button("核对卸载项目") { state.prepareUninstallConfirm() }
                     .buttonStyle(OrbitPrimaryButton(theme: t)).disabled(readOnly)
             }
-            .padding(.horizontal, 24).padding(.vertical, 16).background(.regularMaterial)
+            .padding(.horizontal, OrbitSpace.s24).padding(.vertical, OrbitSpace.s8)
         }
     }
 
@@ -295,12 +311,11 @@ struct AppsView: View {
         let selected = !locked && state.selectedAppPaths.contains(app.path)
         return Button { toggleApp(path: app.path) } label: {
             VStack(spacing: 8) {
-                AppFileIconView(path: app.path, size: 56)
+                AppFileIconView(path: app.path, size: OrbitArtworkSize.gallery)
                     .frame(maxWidth: .infinity)
                     .overlay(alignment: .topTrailing) {
                         if !locked {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(selected ? t.accent : t.borderStrong)
+                            OrbitCheckmark(checked: selected, theme: t)
                         }
                     }
                 Text(app.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
@@ -314,7 +329,7 @@ struct AppsView: View {
                 }
                 .font(caption).foregroundStyle(t.textSecondary)
             }
-            .talosCard(t, padding: 12, border: selected ? t.borderCurrent : nil, lineWidth: selected ? 2 : 1)
+            .orbitTile(t, selected: selected)
         }
         .buttonStyle(.plain)
         .disabled(locked || readOnly)
@@ -322,75 +337,64 @@ struct AppsView: View {
         .help("\(app.name) · \(app.bundleId) · \(app.version)\n\(app.protectedReason ?? "选择后可核对卸载项目")")
     }
 
-    // MARK: - 共享签名计划选择
+    // MARK: - 卸载残留
 
-    @ViewBuilder private func planPane(_ plan: PlanPayload?, selection: Binding<Set<String>>, updates: Bool) -> some View {
+    @ViewBuilder private func orphanPane(_ plan: PlanPayload?, selection: Binding<Set<String>>) -> some View {
         if let plan {
             if !plan.warnings.isEmpty {
                 Label(displayPath(plan.warnings.joined(separator: "\n")), systemImage: "exclamationmark.triangle")
                     .font(caption).foregroundStyle(t.attention)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16).background(t.attentionSurface).padding(.horizontal, 24).padding(.bottom, 16)
+                    .frame(maxWidth: 520, alignment: .leading)
+                    .padding(OrbitSpace.s12).background(t.attentionSurface, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+                    .padding(.horizontal, OrbitSpace.s24).padding(.bottom, OrbitSpace.s12)
             }
             if plan.items.isEmpty {
-                emptyView(updates ? "未列出可用更新" : "未发现疑似残留",
-                          note: updates ? "这里只显示通过 Homebrew 检查到的更新。" : "系统组件、已安装应用和受保护目录已排除。")
+                emptyView("未发现疑似残留", note: "系统组件、已安装应用和受保护目录已排除。")
             } else {
                 let selectable = plan.items.filter { !$0.protected }
                 let chosen = selectable.filter { selection.wrappedValue.contains($0.id) }
                 let total = chosen.reduce(UInt64(0)) { $0 + $1.bytes }
-                rows(plan.items) { item in
-                    planRow(item, selection: selection, updates: updates)
+                OrbitTileCollection(items: plan.items, minimum: 252) { item in
+                    orphanRow(item, selection: selection)
                 }
                 HStack(spacing: 16) {
-                    Text(updates ? "已选 \(chosen.count) / \(plan.items.count) 项" : "已选 \(chosen.count) 项 · \(formatBytes(total))")
+                    Text("已选 \(chosen.count) 项 · \(formatBytes(total))")
                         .monospacedDigit()
                     Spacer()
                     Button("全选") { selection.wrappedValue = Set(selectable.map(\.id)) }
                         .buttonStyle(.borderless).disabled(chosen.count == selectable.count || readOnly)
                     Button("清空选择") { selection.wrappedValue.removeAll() }
                         .buttonStyle(.borderless).disabled(chosen.isEmpty)
-                    Button(updates ? "核对更新项目" : "核对清理项目") {
-                        if updates { state.openUpdatesConfirm() } else { state.openOrphansConfirm() }
-                    }
+                    Button("核对清理项目") { state.openOrphansConfirm() }
                     .buttonStyle(OrbitPrimaryButton(theme: t)).disabled(chosen.isEmpty || readOnly)
                 }
-                .padding(.horizontal, 24).padding(.vertical, 16).background(.regularMaterial)
+                .padding(.horizontal, OrbitSpace.s24).padding(.vertical, OrbitSpace.s8)
             }
         } else {
-            emptyView(updates ? "尚无更新结果" : "尚无扫描结果", note: "请使用右上角的按钮重试。")
+            emptyView("尚无扫描结果", note: "请使用右上角的按钮重试。")
         }
     }
 
-    private func planRow(_ item: PlanItem, selection: Binding<Set<String>>, updates: Bool) -> some View {
+    private func orphanRow(_ item: PlanItem, selection: Binding<Set<String>>) -> some View {
         let selected = !item.protected && selection.wrappedValue.contains(item.id)
-        let metadata = updates ? item.metadata : nil
-        let versions = [metadata?.currentVersion, metadata?.targetVersion].compactMap { $0 }
-        let showVersions = metadata?.token != nil && versions.count == 2
-        let title = showVersions ? (metadata?.token ?? item.title) : item.title
-        return HStack(spacing: 12) {
-            if let token = metadata?.token, let tool = state.devTools.first(where: { $0.brewFormula == token }) {
-                DevToolLogoView(toolId: tool.id, fallbackSymbol: "shippingbox", fallbackColor: t.viz(1), theme: t)
-            } else {
-                rowSymbol(updates ? "shippingbox" : "folder", slot: updates ? 1 : 4)
+        let path = item.path.map { displayPath($0) } ?? item.category
+        return VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+            HStack(spacing: OrbitSpace.s8) {
+                rowSymbol("folder", slot: 4)
+                Text(formatBytes(item.bytes)).fontWeight(.semibold).monospacedDigit()
+                Spacer(minLength: 0)
+                OrbitSelectionCell(canSelect: !item.protected, checked: selected, theme: t) {
+                    if selected { selection.wrappedValue.remove(item.id) }
+                    else { selection.wrappedValue.insert(item.id) }
+                }
+                .disabled(readOnly)
+                .accessibilityLabel("选择 \(displayPath(item.title))")
             }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(displayPath(title)).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
-                Text(item.path.map { displayPath($0) } ?? item.category)
-                    .font(caption).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.middle)
-            }
-            Spacer()
-            if showVersions {
-                Text(versions.joined(separator: " → ")).font(caption.monospacedDigit())
-            } else if !updates {
-                Text(formatBytes(item.bytes)).monospacedDigit()
-            }
-            chooseButton(selected: selected, locked: item.protected) {
-                if selected { selection.wrappedValue.remove(item.id) }
-                else { selection.wrappedValue.insert(item.id) }
-            }
+            Text(displayPath(item.title)).fontWeight(.semibold).lineLimit(2).truncationMode(.middle)
+            Text(path).font(caption).foregroundStyle(t.textSecondary).lineLimit(1).truncationMode(.middle)
         }
-        .help(displayPath(item.reason ?? item.title))
+        .orbitTile(t, selected: selected)
+        .help([displayPath(item.title), path, displayPath(item.reason ?? "")].joined(separator: "\n"))
     }
 
     private func rowSymbol(_ symbol: String, slot: Int) -> some View {
@@ -405,33 +409,28 @@ struct AppsView: View {
         if state.devTools.isEmpty {
             emptyView("没有检测到开发工具", note: "安装工具后可刷新列表。")
         } else {
-            ScrollView {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 268), spacing: 12)], spacing: 12) {
-                    ForEach(state.devTools) { tool in
-                        HStack(spacing: 12) {
-                            DevToolLogoView(toolId: tool.id, fallbackSymbol: "terminal", fallbackColor: t.viz(1), theme: t)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(tool.name).fontWeight(.semibold).lineLimit(1)
-                                Text(tool.manager).font(caption).foregroundStyle(t.textSecondary).lineLimit(1)
-                            }
-                            .layoutPriority(1)
-                            Spacer(minLength: 0)
-                            VStack(alignment: .trailing, spacing: 4) {
-                                Text(tool.version.isEmpty ? "未知版本" : tool.version)
-                                    .font(caption.monospacedDigit()).lineLimit(1).truncationMode(.middle)
-                                    .padding(.horizontal, 8).padding(.vertical, 4)
-                                    .background(t.subtle, in: Capsule())
-                                if tool.hasUpdate, let latest = tool.latestVersion {
-                                    Button("查看 \(latest)") { state.appsSubTab = .updates }
-                                        .buttonStyle(.borderless).font(caption)
-                                }
-                            }
+            OrbitTileCollection(items: state.devTools) { tool in
+                HStack(spacing: 12) {
+                    DevToolLogoView(toolId: tool.id, fallbackSymbol: "terminal", fallbackColor: t.viz(1), theme: t)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(tool.name).fontWeight(.semibold).lineLimit(1)
+                        Text(tool.manager).font(caption).foregroundStyle(t.textSecondary).lineLimit(1)
+                    }
+                    .layoutPriority(1)
+                    Spacer(minLength: 0)
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(tool.version.isEmpty ? "未知版本" : VersionDisplay.short(tool.version))
+                            .font(caption.monospacedDigit()).lineLimit(1).truncationMode(.middle)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(t.subtle, in: Capsule())
+                        if tool.hasUpdate, let latest = tool.latestVersion {
+                            Button("查看 \(VersionDisplay.short(latest))") { state.appsSubTab = .updates }.help(latest)
+                                .buttonStyle(.borderless).font(caption)
                         }
-                        .talosCard(t)
-                        .help("\(tool.name) · \(tool.version) · \(tool.category)\n\(displayPath(tool.path)) · \(tool.manager)")
                     }
                 }
-                .padding(.horizontal, 24).padding(.bottom, 24)
+                .orbitTile(t)
+                .help("\(tool.name) · \(tool.version) · \(tool.category)\n\(displayPath(tool.path)) · \(tool.manager)")
             }
         }
     }
@@ -445,33 +444,22 @@ struct AppsView: View {
             emptyView(state.devPorts.isEmpty ? "未检测到监听端口" : "没有匹配的监听项",
                       note: state.devPorts.isEmpty ? "启动本地服务后可刷新列表。" : "调整状态或搜索条件。")
         } else {
-            rows(groups) { process in
+            OrbitTileCollection(items: groups, minimum: 272) { process in
                 let item = process.first
-                HStack(spacing: 12) {
-                    if let tool = state.devTools.first(where: { $0.id == "tool:" + item.processName.lowercased() }) {
-                        DevToolLogoView(toolId: tool.id, fallbackSymbol: "network", fallbackColor: t.viz(3), theme: t)
-                    } else {
-                        OrbitRowBadge(icon: process.status.icon, color: process.status.tint)
-                    }
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(item.processName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                        Text("PID \(String(item.pid)) · \(formatBytes(item.memoryBytes)) · \(item.category)")
-                            .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary).lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    VStack(alignment: .trailing, spacing: 3) {
-                        ForEach(process.listeners) { listener in
-                            HStack(spacing: 6) {
-                                Text(listener.addressTitle).lineLimit(1).truncationMode(.middle).foregroundStyle(t.textSecondary)
-                                Text(String(listener.port)).fontWeight(.medium)
-                                    .foregroundStyle(t.viz(3)).padding(.horizontal, 7).padding(.vertical, 3)
-                                    .background(t.viz(3).opacity(0.09), in: Capsule())
-                            }
-                            .font(.system(size: TalosTheme.typeBodySm, design: .monospaced))
-                            .help("\(listener.endpointTitle)\n\(listener.reason)")
+                VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+                    HStack(spacing: OrbitSpace.s8) {
+                        if let image = InstalledArtwork.processIcon(pid: item.pid, name: item.processName) {
+                            OperationIcon(image: image, fallback: "network", size: OrbitArtworkSize.tile, theme: t)
+                        } else {
+                            OrbitRowBadge(icon: process.status.icon, color: process.status.tint)
                         }
-                    }
-                    Group {
+                        VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+                            Text(item.processName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                            Text("PID \(String(item.pid)) · \(formatBytes(item.memoryBytes))")
+                                .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary)
+                        }
+                        .help("\(item.processName) · \(item.category)")
+                        Spacer(minLength: 0)
                         if process.manageable {
                             Button {
                                 guard let request = StopRequest(pid: item.pid, entries: state.devPorts),
@@ -482,16 +470,29 @@ struct AppsView: View {
                                 }
                                 pendingStop = request
                             } label: {
-                                Label("停止…", systemImage: "stop.circle")
+                                Label("停止…", systemImage: "stop.circle").labelStyle(.iconOnly)
                             }
                             .buttonStyle(.bordered).disabled(readOnly)
+                            .accessibilityLabel("停止 \(item.processName) 前核对端口")
                             .help("核对该进程的全部监听端口")
                         } else {
                             Image(systemName: "lock.fill").font(caption).foregroundStyle(t.textSecondary)
                                 .accessibilityLabel("已保护").help(item.reason)
                         }
-                    }.frame(width: 84, alignment: .trailing)
+                    }
+                    ForEach(process.listeners) { listener in
+                        HStack(spacing: OrbitSpace.s8) {
+                            Text(listener.addressTitle).lineLimit(1).truncationMode(.middle).foregroundStyle(t.textSecondary)
+                            Spacer(minLength: 0)
+                            Text(String(listener.port)).fontWeight(.medium).fixedSize()
+                                .foregroundStyle(t.viz(3)).padding(.horizontal, OrbitSpace.s8).padding(.vertical, OrbitSpace.s4)
+                                .background(t.viz(3).opacity(0.09), in: Capsule())
+                        }
+                        .font(.system(size: TalosTheme.typeBodySm, design: .monospaced))
+                        .help("\(listener.endpointTitle)\n\(listener.reason)")
+                    }
                 }
+                .orbitTile(t)
             }
         }
     }
@@ -502,14 +503,16 @@ struct AppsView: View {
             emptyView(state.startupEntries.isEmpty ? "没有检测到启动项" : "没有匹配的启动项",
                       note: state.startupEntries.isEmpty ? "仅列出当前用户的 LaunchAgent。" : "调整状态筛选。")
         } else {
-            rows(entries) { entry in
+            OrbitTileCollection(items: entries) { entry in
                 HStack(spacing: 12) {
-                    if let app = state.installedApps.first(where: { entry.label == $0.bundleId || entry.label.hasPrefix($0.bundleId + ".") }) {
-                        AppFileIconView(path: app.path, size: 40)
+                    if let app = InstalledArtwork.startupApp(entry, apps: state.installedApps) {
+                        OperationIcon(image: app.image, fallback: "power", size: OrbitArtworkSize.tile, theme: t)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(app.name).fontWeight(.semibold)
-                            Text(entry.label).font(caption).foregroundStyle(t.textSecondary)
-                                .lineLimit(1).truncationMode(.middle)
+                            Text(app.name).fontWeight(.semibold).lineLimit(1)
+                            if entry.label != app.name {
+                                Text(entry.label).font(caption).foregroundStyle(t.textSecondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
                         }
                     } else {
                         rowSymbol("power", slot: 1)
@@ -532,8 +535,9 @@ struct AppsView: View {
                                 .accessibilityLabel(entry.enabled ? "受保护，已启用" : "受保护，已停用")
                         }
                     }
-                    .frame(width: 84, alignment: .trailing)
+                    .fixedSize()
                 }
+                .orbitTile(t)
                 .help("\(entry.label)\n\(entry.reason)")
             }
         }

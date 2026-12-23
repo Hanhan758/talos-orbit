@@ -39,7 +39,7 @@ struct TalosMacCareApp: App {
                 }
         }
         .windowToolbarStyle(.unified)
-        .defaultSize(width: 1096, height: 696)
+        .defaultSize(width: 1160, height: 760)
 
         // 模块 5：macOS 原生菜单栏常驻迷你 HUD
         MenuBarExtra {

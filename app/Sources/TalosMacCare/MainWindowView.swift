@@ -15,6 +15,7 @@ private struct OrbitWindowStyle: ViewModifier {
     func body(content: Content) -> some View {
         content
             .preferredColorScheme(state.appearance.scheme)
+            .tint(state.theme.selectionFill)
             .onChange(of: state.appearance == .system ? scheme : nil, initial: true) { _, value in
                 if let value, state.systemScheme != value { state.systemScheme = value }
             }
@@ -30,7 +31,7 @@ struct MainWindowView: View {
         let t = state.theme
         NavigationSplitView {
             OrbitSidebar(state: state)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 204, max: 240)
+                .navigationSplitViewColumnWidth(min: 176, ideal: 196, max: 228)
         } detail: {
             VStack(spacing: 0) {
                 if let gate = state.gateStatus, gate.locked {
@@ -42,6 +43,9 @@ struct MainWindowView: View {
                     banner("exclamationmark.square.fill", error, t.danger, t.dangerSurface, "关闭") {
                         state.bannerError = nil
                     }
+                }
+                if let notice = state.noticeMessage {
+                    banner("info.circle", notice, t.textPrimary, t.sunken, "关闭") { state.noticeMessage = nil }
                 }
                 if let message = state.toastMessage {
                     banner("checkmark.circle", message, t.success, t.successSurface, "好") {
@@ -61,8 +65,17 @@ struct MainWindowView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if state.isExecutingMutation {
-                    progressBar(t)
+                if let activity = state.activity {
+                    if activity.operation != .aiClean || state.selectedPage != .ai ||
+                        state.aiEcosystem.phase.value == nil || state.aiEcosystem.summary.appCount == 0 {
+                        MutationProgressBar(activity: activity, theme: t, onCancel: state.cancelActiveMutation)
+                    }
+                } else if let message = state.preparingAction ?? state.settingsActivity {
+                    HStack(spacing: OrbitSpace.s8) {
+                        ProgressView().controlSize(.small)
+                        Text(message).font(.callout)
+                    }
+                    .talosCard(t, padding: OrbitSpace.s12).padding(.bottom, OrbitSpace.s8)
                 }
             }
             .navigationTitle(state.selectedPage.sidebarItem.title)
@@ -73,8 +86,8 @@ struct MainWindowView: View {
                         Button { state.runSmartCheckup() } label: {
                             Label("重新体检", systemImage: "arrow.clockwise")
                         }
-                        .disabled(state.isScanningClean || state.isScanningArtifacts || state.isLoadingPorts || state.isExecutingMutation)
-                        .help("重新扫描缓存、构建产物和监听端口")
+                        .disabled(state.isScanningClean || state.isAuditingAi || state.isScanningArtifacts || state.isLoadingPorts || state.isExecutingMutation)
+                        .help("重新检查缓存、AI 资产、构建产物和端口")
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
@@ -105,52 +118,30 @@ struct MainWindowView: View {
             if state.pendingConfirmPlan == nil { state.pendingConfirmIds = [] }
         }) { plan in
             PlanConfirmationSheet(
-                plan: plan, selectedIds: state.pendingConfirmIds, theme: t,
+                plan: plan, selectedIds: state.pendingConfirmIds, theme: t, operation: state.pendingOperation,
                 blocked: state.gateStatus?.locked == true || state.isExecutingMutation,
                 onCancel: { state.pendingConfirmPlan = nil },
                 onConfirm: { state.confirmAndExecutePendingPlan() }
             )
         }
         .sheet(item: $state.latestExecutionSummary) { summary in
-            ExecutionResultSheet(summary: summary, theme: t, onClose: { state.latestExecutionSummary = nil })
+            ExecutionResultSheet(summary: summary, theme: t, activity: state.resultActivity, onClose: { state.latestExecutionSummary = nil })
         }
         .modifier(OrbitWindowStyle(state: state))
     }
 
     private func banner(_ symbol: String, _ message: String, _ color: Color, _ surface: Color, _ button: String, action: @escaping () -> Void) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: OrbitSpace.s12) {
             Image(systemName: symbol).foregroundStyle(color)
-            Text(displayPath(message)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            Spacer(minLength: 0)
-            Button(button, action: action).buttonStyle(.borderless).foregroundStyle(color)
+            Text(displayPath(message)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: 460, alignment: .leading).textSelection(.enabled)
+            Button(button, action: action).buttonStyle(.borderless).foregroundStyle(color).fixedSize()
         }
-        .padding(.horizontal, 24).padding(.vertical, 12)
-        .background(surface)
+        .padding(OrbitSpace.s12)
+        .background(surface, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+        .padding(.horizontal, OrbitSpace.s16).padding(.vertical, OrbitSpace.s4)
     }
 
-    private func progressBar(_ t: TalosTheme) -> some View {
-        HStack(spacing: 14) {
-            TalosBallWebView(isDark: state.isDarkMode, emotion: "40", active: true)
-                .frame(width: 38, height: 38)
-                .allowsHitTesting(false)
-            Text("清理中").font(.callout.weight(.semibold)).foregroundStyle(t.accent)
-            if let progress = state.activeProgress, progress.total > 0 {
-                Text(displayPath(progress.currentTitle ?? progress.message ?? "正在处理"))
-                    .lineLimit(1).truncationMode(.middle)
-                ProgressView(value: Double(min(progress.completed, progress.total)), total: Double(progress.total))
-                    .frame(maxWidth: 240)
-                Text("\(progress.completed) / \(progress.total)").monospacedDigit()
-            } else {
-                ProgressView().controlSize(.small)
-                Text("正在准备…")
-            }
-            Spacer()
-            Button("停止") { state.cancelActiveMutation() }
-        }
-        .padding(.horizontal, 20).padding(.vertical, 8)
-        .background(.regularMaterial)
-        .overlay(alignment: .top) { Rectangle().fill(t.borderSubtle).frame(height: 1) }
-    }
 }
 
 /// 获准的 TALOS「环」v5 明暗原件。保持与 Dock 自选图标分离。
@@ -179,56 +170,87 @@ private struct OrbitBrand: View {
 private struct OrbitSidebar: View {
     @ObservedObject var state: AppState
 
-    private var selection: Binding<SidebarPage?> {
-        Binding(get: { state.selectedPage.sidebarItem }, set: { value in
-            if let value { state.selectedPage = value }
-        })
-    }
+    private let pages: [SidebarPage] = [.cockpit, .apps(.updates), .apps(.uninstall),
+                                        .ai, .clean, .disk(.sunburst), .insights,
+                                        .apps(.devTools), .disk(.artifacts), .apps(.ports), .monitor]
+    @FocusState private var focused: SidebarPage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            OrbitBrand(dark: state.isDarkMode, size: 26)
-                .padding(.leading, 19).padding(.top, 12).padding(.bottom, 16)
-            List(selection: selection) {
-                row(.cockpit)
-                row(.ai)
-                Section("空间与清理") {
-                    row(.clean)
-                    row(.insights)
-                    row(.disk(.sunburst))
+        VStack(alignment: .leading, spacing: OrbitSpace.s12) {
+            OrbitBrand(dark: state.isDarkMode, size: 24)
+                .padding(.leading, OrbitSpace.s12).padding(.top, OrbitSpace.s12)
+            // 系统 List 的蓝色高亮会与自绘选中态叠加。导航只使用一个选择源。
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+                        ForEach(pages, id: \.self) { page in
+                            if page == .ai { heading("空间与清理") }
+                            if page == .apps(.devTools) { heading("开发与系统") }
+                            row(page).id(page)
+                        }
+                    }
+                    .padding(.horizontal, OrbitSpace.s4)
                 }
-                Section("开发者工具") {
-                    row(.disk(.artifacts))
-                    row(.apps(.uninstall))
-                    row(.apps(.devTools))
-                    row(.apps(.ports))
+                .onMoveCommand { direction in
+                    guard let index = pages.firstIndex(of: focused ?? state.selectedPage.sidebarItem),
+                          direction == .up || direction == .down else { return }
+                    let next = index + (direction == .up ? -1 : 1)
+                    guard pages.indices.contains(next) else { return }
+                    focused = pages[next]
+                    state.selectedPage = pages[next]
+                    proxy.scrollTo(pages[next])
                 }
-                Section("系统") {
-                    row(.monitor)
+                .onChange(of: state.selectedPage.sidebarItem) { _, page in
+                    if pages.contains(page) { proxy.scrollTo(page) }
                 }
             }
-            .listStyle(.sidebar)
-
-            Button { state.selectedPage = .settings } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "gearshape")
-                    Text("设置")
-                    Spacer()
-                    Text("⌘,").font(.callout).foregroundStyle(.secondary)
-                }.padding(.horizontal, 10).frame(height: 34).contentShape(Rectangle())
-                    .background(state.selectedPage == .settings ? Color.accentColor.opacity(0.14) : .clear,
-                                in: RoundedRectangle(cornerRadius: 8))
-            }
-            .buttonStyle(.plain).keyboardShortcut(",", modifiers: .command)
-            .padding(10)
+            row(.settings).keyboardShortcut(",", modifiers: .command)
+                .padding(.horizontal, OrbitSpace.s4)
+                .padding(.bottom, OrbitSpace.s12)
         }
+        .padding(.horizontal, OrbitSpace.s12)
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.caption.weight(.medium)).foregroundStyle(state.theme.textSecondary)
+            .padding(.leading, OrbitSpace.s12).padding(.top, OrbitSpace.s12)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ page: SidebarPage) -> some View {
-        Label { Text(page.title) } icon: {
-            Image(systemName: page.symbolName).symbolRenderingMode(.hierarchical)
+        let active = state.selectedPage.sidebarItem == page
+        return Button { state.selectedPage = page } label: {
+            HStack(spacing: OrbitSpace.s8) {
+                Image(systemName: page.symbolName).frame(width: 20)
+                    .foregroundStyle(active ? state.theme.selectionInk : state.theme.textSecondary)
+                Text(page.title).fontWeight(active ? .semibold : .regular).lineLimit(1)
+                Spacer(minLength: 0)
+                if page == .apps(.updates) {
+                    if state.isScanningUpdates {
+                        ProgressView().controlSize(.mini).accessibilityLabel("正在检查更新")
+                    } else if let count = state.updateReport?.availableCount, count > 0 {
+                        Text(String(count)).monospacedDigit().font(.caption.weight(.medium))
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background((active ? state.theme.selectionInk : state.theme.selectionFill).opacity(0.12),
+                                        in: Capsule())
+                    }
+                }
+                if page == .settings { Text("⌘,").font(.caption).opacity(0.75) }
+            }
+            .font(.system(size: TalosTheme.typeBodyMd))
+            .padding(.horizontal, OrbitSpace.s12)
+            .frame(maxWidth: .infinity, minHeight: TalosTheme.controlSm, alignment: .leading)
+            .foregroundStyle(active ? state.theme.selectionInk : state.theme.textPrimary)
+            .background(active ? state.theme.selectionFill : .clear,
+                        in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+            .contentShape(Rectangle())
         }
-        .tag(page)
+        .buttonStyle(.plain)
+        .focused($focused, equals: page)
+        .accessibilityLabel(page.title)
+        .accessibilityValue(page == .apps(.updates) ? state.updateReport.map { "\($0.availableCount) 项可更新" } ?? "" : "")
+        .help(page == .apps(.updates) ? "首次打开会联网检查版本，不会自动安装" : page.title)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 }
 
@@ -281,10 +303,10 @@ private struct AppearanceSample: View {
         ZStack {
             miniature(dark: style == .dark)
             if style == .system {
-                miniature(dark: true).mask(alignment: .trailing) { Rectangle().frame(width: 50) }
+                miniature(dark: true).mask(alignment: .trailing) { Rectangle().frame(width: 36) }
             }
         }
-        .frame(width: 100,height: 62)
+        .frame(width: 72, height: 48)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .accessibilityHidden(true)
     }
@@ -295,12 +317,12 @@ private struct AppearanceSample: View {
                 HStack(spacing: 2) {
                     ForEach(0..<3, id: \.self) { _ in Circle().fill(.gray.opacity(0.58)).frame(width: 3,height: 3) }
                 }
-                RoundedRectangle(cornerRadius: 2).fill(Color.blue).frame(width: 17, height: 5)
+                RoundedRectangle(cornerRadius: 2).fill(dark ? Color.white : Color.black).frame(width: 17, height: 5)
                 Spacer(minLength: 2)
             }
-            .padding(.top, 9).frame(width: 27)
+            .padding(.top, 8).frame(width: 20)
             .background(dark ? Color(white: 0.23) : Color(white: 0.91))
-            OrbitMiniRing(segments: [(.blue,5),(.mint,3),(.purple,2)], size: 32)
+            OrbitMiniRing(segments: [(.blue,5),(.mint,3),(.purple,2)], size: 26)
                 .frame(maxWidth: .infinity)
         }
         .background(dark ? Color(white: 0.13) : .white)
@@ -315,56 +337,45 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                section("外观", icon: "circle.lefthalf.filled") {
-                    HStack(spacing: 26) {
-                        ForEach(OrbitAppearance.allCases) { style in
-                            Button { state.appearance = style } label: {
-                                VStack(spacing: 6) {
-                                    AppearanceSample(style: style)
-                                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                            .strokeBorder(state.appearance == style ? t.primaryBg : t.borderDefault,
-                                                          lineWidth: state.appearance == style ? 2.5 : 1))
-                                    Text(style.label).font(.callout)
-                                        .fontWeight(state.appearance == style ? .semibold : .regular)
-                                }
-                            }.buttonStyle(.plain).accessibilityLabel(style.label)
-                                .accessibilityAddTraits(state.appearance == style ? .isSelected : [])
-                        }
-                    }.frame(maxWidth: .infinity).accessibilityElement(children: .contain).accessibilityLabel("界面主题")
-                    Divider()
-                    row("应用图标", "用于 Dock，侧栏始终显示 T 形主标。") {
-                        Toggle("同步到菜单栏", isOn: $state.useTalosBallMenuBarIcon)
-                            .toggleStyle(.switch)
+            VStack(alignment: .leading, spacing: OrbitSpace.s16) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: OrbitSpace.s12) {
+                        appearancePicker.frame(width: 272)
+                        dockIcons.frame(minWidth: 408)
                     }
-                    iconPicker
+                    VStack(spacing: OrbitSpace.s12) {
+                        appearancePicker
+                        dockIcons
+                    }
                 }
                 section("实时监测", icon: "waveform.path.ecg") {
-                    row("后台监测", "暂停后，概览保留最近一次采样。") {
-                        Toggle("后台监测", isOn: Binding(
-                            get: { state.isWatchingStatus },
-                            set: { $0 ? state.startLiveMonitor() : state.stopLiveMonitor() }
-                        )).toggleStyle(.switch).labelsHidden()
-                    }
-                    Divider()
-                    row("采样间隔", "采样越频繁，后台能耗越高。") {
-                        Picker("采样间隔", selection: Binding(
-                            get: { state.monitorIntervalMs }, set: state.updateMonitorInterval
-                        )) {
-                            Text("1 秒").tag(1000)
-                            Text("2.5 秒").tag(2500)
-                            Text("5 秒").tag(5000)
-                        }.labelsHidden().pickerStyle(.segmented).frame(width: 240)
-                    }
-                    Divider()
-                    row("重新扫描", "刷新缓存、应用、开发工具和监听端口。") {
-                        let busy = state.isLoadingApps || state.isLoadingDevTools || state.isLoadingPorts || state.isScanningClean
-                        Button(busy ? "刷新中…" : "立即刷新") {
-                            state.loadInstalledApps()
-                            state.loadDevTools()
-                            state.loadDevPorts()
-                            state.scanClean()
-                        }.disabled(busy || state.isExecutingMutation)
+                    optionGrid(columns: 3) {
+                        row("后台监测", "暂停后，概览保留最近一次采样。") {
+                            Toggle("后台监测", isOn: Binding(
+                                get: { state.isWatchingStatus },
+                                set: { $0 ? state.startLiveMonitor() : state.stopLiveMonitor() }
+                            )).toggleStyle(.switch).labelsHidden()
+                        }
+
+                        row("采样间隔", "采样越频繁，后台能耗越高。") {
+                            Picker("采样间隔", selection: Binding(
+                                get: { state.monitorIntervalMs }, set: state.updateMonitorInterval
+                            )) {
+                                Text("1 秒").tag(1000)
+                                Text("2.5 秒").tag(2500)
+                                Text("5 秒").tag(5000)
+                            }.labelsHidden().pickerStyle(.segmented).frame(width: 172)
+                        }
+
+                        row("重新扫描", "刷新缓存、应用、工具与端口。") {
+                            let busy = state.isLoadingApps || state.isLoadingDevTools || state.isLoadingPorts || state.isScanningClean
+                            Button(busy ? "刷新中…" : "立即刷新") {
+                                state.loadInstalledApps()
+                                state.loadDevTools()
+                                state.loadDevPorts()
+                                state.scanClean()
+                            }.disabled(busy || state.isExecutingMutation)
+                        }
                     }
                 }
                 safetySection
@@ -378,83 +389,134 @@ struct SettingsView: View {
                         .font(.system(size: 13, design: .monospaced)).foregroundStyle(t.textSecondary).textSelection(.enabled)
                 } label: {
                     Label("终端命令",systemImage: "terminal").font(.headline)
-                }.talosCard(t, padding: 20)
+                }.talosCard(t, padding: OrbitSpace.s16)
                 HStack(spacing: 12) {
                     OrbitBrand(dark: state.isDarkMode, size: 24)
                     if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                         Text(version).foregroundStyle(t.textSecondary)
                     }
                     Spacer()
-                    Text("SwiftUI  ·  Rust  ·  Apple Silicon").foregroundStyle(t.textSecondary)
+                    if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                        Text("构建 \(build)").font(.callout).foregroundStyle(t.textSecondary)
+                    }
                 }
             }
-            .padding(24).frame(maxWidth: 1040)
+            .padding(OrbitSpace.s16).frame(maxWidth: 1040)
         }
     }
 
-    private var iconPicker: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 8) {
-            ForEach(AppIconVariant.allCases) { variant in
-                let selected = state.selectedIconVariant == variant
-                Button {
-                    state.selectedIconVariant = variant
-                } label: {
-                    VStack(spacing: 4) {
-                        if let img = variant.appIconImage {
-                            Image(nsImage: img).resizable().interpolation(.high).frame(width: 56, height: 56)
+    private var appearancePicker: some View {
+        VStack(alignment: .leading, spacing: OrbitSpace.s12) {
+            Text("外观").font(.headline).frame(height: 24)
+            HStack(spacing: OrbitSpace.s8) {
+                ForEach(OrbitAppearance.allCases) { style in
+                    let selected = state.appearance == style
+                    Button { state.appearance = style } label: {
+                        VStack(spacing: OrbitSpace.s8) {
+                            AppearanceSample(style: style)
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(selected ? t.selectionFill : t.borderDefault,
+                                                  lineWidth: selected ? 1.75 : 1))
+                            Text(style.label).font(.callout)
+                                .fontWeight(selected ? .semibold : .regular)
                         }
-                        Text(variant.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    }
-                    .frame(maxWidth: .infinity).padding(.vertical, 8)
-                    .background(selected ? t.subtle : .clear, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
-                    .overlay(alignment: .topTrailing) {
-                        if selected {
-                            Image(systemName: "checkmark.circle.fill").foregroundStyle(t.accent).padding(4)
-                        }
-                    }.contentShape(Rectangle())
+                        .frame(maxWidth: .infinity)
+                    }.buttonStyle(.plain).accessibilityLabel(style.label)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                .buttonStyle(.plain).help(variant.subtitle)
-                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            .accessibilityElement(children: .contain).accessibilityLabel("界面主题")
+        }
+        .frame(minHeight: 116, alignment: .topLeading)
+        .talosCard(t, padding: OrbitSpace.s12)
+    }
+
+    private var dockIcons: some View {
+        VStack(alignment: .leading, spacing: OrbitSpace.s12) {
+            HStack {
+                Text("Dock 图标").font(.headline)
+                Spacer()
+                Toggle("同步到菜单栏", isOn: $state.useTalosBallMenuBarIcon)
+                    .toggleStyle(.switch).controlSize(.small).font(.callout)
+            }
+            .frame(height: 24)
+            HStack(spacing: OrbitSpace.s4) {
+                ForEach(AppIconVariant.allCases) { variant in
+                    let selected = state.selectedIconVariant == variant
+                    Button {
+                        state.selectedIconVariant = variant
+                    } label: {
+                        VStack(spacing: 4) {
+                            if let img = variant.appIconImage {
+                                Image(nsImage: img).resizable().interpolation(.high).frame(width: 40, height: 40)
+                            }
+                            Text(variant == .ring ? "环" : variant.title).font(.system(size: 12, weight: selected ? .semibold : .regular))
+                                .lineLimit(1).minimumScaleFactor(0.9)
+                        }
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .background(selected ? t.selectionWash : .clear, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+                        .overlay(alignment: .topTrailing) {
+                            if selected {
+                                RoundedRectangle(cornerRadius: TalosTheme.radiusControl)
+                                    .strokeBorder(t.selectionFill, lineWidth: 1.25)
+                            }
+                        }.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).help(variant.subtitle).accessibilityLabel(variant.title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
             }
         }
+        .frame(minHeight: 116, alignment: .topLeading)
+        .talosCard(t, padding: OrbitSpace.s12)
     }
 
     private var safetySection: some View {
         section("保护与操作记录", icon: "lock.shield") {
-            row("修改权限", "每份操作计划都需要签名校验，30 分钟内有效。") {
-                if let gate = state.gateStatus {
-                    Label(gate.locked ? "只读" : "空闲", systemImage: gate.locked ? "lock.fill" : "checkmark.circle")
-                        .foregroundStyle(gate.locked ? t.attention : t.success)
-                } else {
-                    Button("检查状态") { state.refreshGateStatus() }
+            optionGrid(columns: state.growthPreferences == nil ? 3 : 2) {
+                row("修改权限", "每份操作计划都需要签名校验，30 分钟内有效。") {
+                    if let gate = state.gateStatus {
+                        Label(gate.locked ? "只读" : "空闲", systemImage: gate.locked ? "lock.fill" : "checkmark.circle")
+                            .foregroundStyle(gate.locked ? t.attention : t.success)
+                    } else {
+                        Button("检查状态") { state.refreshGateStatus() }
+                    }
                 }
-            }
-            Divider()
-            if let prefs = state.growthPreferences {
-                row("容量历史", prefs.recording ? "自选目录的项目名用本机密钥生成代号。按自然日保留，过期记录在维护时清除。" : "自动记录已暂停，手动采样不保存。") {
-                    HStack(spacing: 10) {
-                        Toggle("记录容量", isOn: Binding(get: { prefs.recording }, set: { state.changeGrowth(recording: $0) }))
-                            .labelsHidden().toggleStyle(.switch)
-                        Picker("保留期限",selection: Binding(get: { prefs.keepDays }, set: { days in
-                            if days < prefs.keepDays { shorterPeriod = days } else { state.changeGrowth(keepDays: days) }
-                        })) {
-                            ForEach([7,30,91],id: \.self) { days in Text("\(days) 天").tag(days) }
-                        }.labelsHidden().frame(width: 92)
-                        Button("清除历史…") { clearGrowth = true }
-                    }.disabled(state.isUpdatingHistory || state.isExecutingMutation || state.insights.activeTab == .growth)
+                if let prefs = state.growthPreferences {
+                    row("容量历史", prefs.recording ? "自选目录的项目名用本机密钥生成代号。按自然日保留，过期记录在维护时清除。" : "自动记录已暂停，手动采样不保存。") {
+                        HStack(spacing: 10) {
+                            Toggle("记录容量", isOn: Binding(get: { prefs.recording }, set: { state.changeGrowth(recording: $0) }))
+                                .labelsHidden().toggleStyle(.switch)
+                            Picker("保留期限",selection: Binding(get: { prefs.keepDays }, set: { days in
+                                if days < prefs.keepDays { shorterPeriod = days } else { state.changeGrowth(keepDays: days) }
+                            })) {
+                                ForEach([7,30,91],id: \.self) { days in Text("\(days) 天").tag(days) }
+                            }.labelsHidden().frame(width: 92)
+                            Button("清除历史…") { clearGrowth = true }
+                        }.disabled(state.isUpdatingHistory || state.isExecutingMutation || state.insights.activeTab == .growth)
+                    }
+                    .alert("清除 Orbit 容量历史？", isPresented: $clearGrowth) {
+                        Button("取消",role:.cancel) {}
+                        Button("清除历史",role:.destructive) { state.changeGrowth(clear:true) }
+                    } message: { Text("清除所有范围的容量采样，不会移除源文件或会话。此操作无法撤销。") }
+                    .alert("缩短历史保留时间？",isPresented:Binding(get:{shorterPeriod != nil},set:{if !$0 {shorterPeriod=nil}}),presenting:shorterPeriod) { days in
+                        Button("取消", role:.cancel) {}
+                        Button("保留最近 \(days) 天", role:.destructive) { state.changeGrowth(keepDays:days) }
+                    } message: { _ in Text("较早的容量采样将清除，原文件不受影响。") }
                 }
-                .alert("清除 Orbit 容量历史？", isPresented: $clearGrowth) {
-                    Button("取消",role:.cancel) {}
-                    Button("清除历史",role:.destructive) { state.changeGrowth(clear:true) }
-                } message: { Text("清除所有范围的容量采样，不会移除源文件或会话。此操作无法撤销。") }
-                .alert("缩短历史保留时间？",isPresented:Binding(get:{shorterPeriod != nil},set:{if !$0 {shorterPeriod=nil}}),presenting:shorterPeriod) { days in
-                    Button("取消", role:.cancel) {}
-                    Button("保留最近 \(days) 天", role:.destructive) { state.changeGrowth(keepDays:days) }
-                } message: { _ in Text("较早的容量采样将清除，原文件不受影响。") }
-                Divider()
-            }
-            row("保护目录", "跳过记忆库、对话、配置、凭据和模型权重。最近 7 天活跃的项目默认不勾选。") {
-                Button("添加目录") { state.addCustomProtectedPath() }
+                row("保护目录", "跳过记忆库、对话、配置、凭据和模型权重。最近 7 天活跃的项目默认不勾选。") {
+                    Button("添加目录") { state.addCustomProtectedPath() }
+                }
+                row("审计日志", "在访达中查看操作记录。") {
+                    Button("打开日志目录") {
+                        let url = FileManager.default.homeDirectoryForCurrentUser
+                            .appendingPathComponent("Library/Application Support/TALOS Orbit/private/journals")
+                        do {
+                            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                            if !NSWorkspace.shared.open(url) { state.bannerError = "访达未能打开日志目录。" }
+                        } catch { state.bannerError = error.localizedDescription }
+                    }
+                }
             }
             ForEach(state.customProtectedPaths, id: \.self) { path in
                 HStack(spacing: 8) {
@@ -465,17 +527,7 @@ struct SettingsView: View {
                         .help("此目录将不再受自定义保护，文件仍保留在原处。")
                 }
             }
-            Divider()
-            row("审计日志", "在访达中查看每次操作的记录。") {
-                Button("打开日志目录") {
-                    let url = FileManager.default.homeDirectoryForCurrentUser
-                        .appendingPathComponent("Library/Application Support/TALOS Orbit/private/journals")
-                    do {
-                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-                        if !NSWorkspace.shared.open(url) { state.bannerError = "访达未能打开日志目录。" }
-                    } catch { state.bannerError = error.localizedDescription }
-                }
-            }
+
         }
     }
 
@@ -485,17 +537,48 @@ struct SettingsView: View {
             content()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .talosCard(t, padding: 20)
+        .talosCard(t, padding: OrbitSpace.s16)
+    }
+
+    private func optionGrid<Content: View>(columns: Int = 2, @ViewBuilder content: () -> Content) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: OrbitSpace.s12, alignment: .topLeading), count: columns),
+                  alignment: .leading, spacing: OrbitSpace.s12) {
+            content()
+        }
     }
 
     private func row<Control: View>(_ title: String, _ detail: String, @ViewBuilder control: () -> Control) -> some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).fontWeight(.semibold)
-                Text(detail).font(.system(size: 13)).foregroundStyle(t.textSecondary).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+            HStack(spacing: OrbitSpace.s8) {
+                Text(title).fontWeight(.medium)
+                Spacer()
+                OrbitInfoButton(title: title, detail: detail, theme: t)
             }
-            Spacer(minLength: 0)
-            control().fixedSize()
+            control().fixedSize().frame(minHeight: TalosTheme.controlSm)
+        }
+        .padding(.horizontal, OrbitSpace.s12).padding(.vertical, OrbitSpace.s8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(t.well.opacity(0.55), in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+        .accessibilityElement(children: .contain).accessibilityHint(detail)
+    }
+}
+
+private struct OrbitInfoButton: View {
+    let title: String
+    let detail: String
+    let theme: TalosTheme
+    @State private var visible = false
+
+    var body: some View {
+        Button { visible = true } label: {
+            Image(systemName: "info.circle").foregroundStyle(theme.textSecondary)
+                .frame(width: 24, height: 24).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .help(detail).accessibilityLabel("\(title)说明")
+        .popover(isPresented: $visible) {
+            Text(detail).font(.callout).fixedSize(horizontal: false, vertical: true)
+                .padding(OrbitSpace.s16).frame(width: 272, alignment: .leading)
         }
     }
 }
@@ -526,7 +609,7 @@ struct MenuBarHUDView: View {
                     meter("磁盘", snap.disk.usagePercent, t.viz(4))
                 }
                 if !state.isWatchingStatus {
-                    Label("监测已暂停，显示上次采样", systemImage: "pause.circle").foregroundStyle(t.textSecondary)
+                        Label("已暂停 · 上次采样", systemImage: "pause.circle").foregroundStyle(t.textSecondary)
                 }
             } else if state.isWatchingStatus {
                 ProgressView("正在连接…").controlSize(.small)
@@ -540,7 +623,7 @@ struct MenuBarHUDView: View {
                 Button(embedded ? "系统监测" : "打开主窗口") {
                     if embedded { state.selectedPage = .monitor }
                     showMain()
-                }.buttonStyle(.borderedProminent)
+                }.buttonStyle(OrbitPrimaryButton(theme: t))
                 Button("查端口") {
                     if state.selectedPage == .apps(.ports) { state.loadDevPorts() }
                     state.selectedPage = .apps(.ports)
@@ -587,21 +670,28 @@ private struct MenuBarAiCompactSection: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 HStack(spacing: 6) {
-                    Circle()
-                        .fill(summary.safeCacheBytes > 0 ? t.success : t.textTertiary)
-                        .frame(width: 6.5, height: 6.5)
+                    if case .loaded = store.phase {
+                        Circle()
+                            .fill(summary.safeCacheBytes > 0 ? t.success : t.textTertiary)
+                            .frame(width: 6.5, height: 6.5)
+                    }
                     Text("AI 生态缓存").font(.callout.weight(.semibold))
                 }
                 Spacer()
-                if case .loaded = store.phase {
-                    Text(formatBytes(summary.safeCacheBytes))
-                        .font(.callout.weight(.semibold))
-                        .monospacedDigit()
-                } else {
-                    Text("扫描中…").font(.caption).foregroundStyle(t.textSecondary)
+                switch store.phase {
+                case .loaded:
+                    Text(formatBytes(summary.safeCacheBytes)).font(.callout.weight(.semibold)).monospacedDigit()
+                case .idle:
+                    Text("未检查").font(.callout).foregroundStyle(t.textSecondary)
+                case .scanning:
+                    ProgressView().controlSize(.small)
+                    Text("扫描中…").font(.callout).foregroundStyle(t.textSecondary)
+                case .failed(let reason):
+                    Label("扫描失败", systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(t.danger).help(displayPath(reason))
                 }
             }
-            if !topCleanable.isEmpty {
+            if case .loaded = store.phase, !topCleanable.isEmpty {
                 VStack(spacing: 5) {
                     ForEach(Array(topCleanable)) { profile in
                         Button {
@@ -634,13 +724,13 @@ private struct MenuBarAiCompactSection: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 Spacer()
-                if summary.safeCacheBytes > 0 {
+                if case .loaded = store.phase, summary.safeCacheBytes > 0 {
                     Button("一键减负…") {
                         state.selectedPage = .ai
                         showMain()
                         state.openSafeAiCleanupConfirm()
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OrbitPrimaryButton(theme: t))
                     .controlSize(.small)
                     .disabled(state.isExecutingMutation || state.gateStatus?.locked == true)
                 }
@@ -653,41 +743,43 @@ private struct PlanConfirmationSheet: View {
     let plan: PlanPayload
     let selectedIds: [String]
     let theme: TalosTheme
+    let operation: OperationKind
     let blocked: Bool
     let onCancel: () -> Void
     let onConfirm: () -> Void
 
-    private var action: String {
-        switch plan.effect {
-        case "deduplicate": "无损去重"
-        case "trash": "移入废纸篓"
-        case "update": "开始更新"
-        case "enable-startup": "启用启动项"
-        case "disable-startup": "停用启动项"
-        default: "确认执行"
-        }
-    }
+    private var action: String { operation.action }
 
     var body: some View {
         let selected = Set(selectedIds)
         let items = plan.items.filter { selected.contains($0.id) && !$0.protected }
+        let commonReason = operation == .update && items.count > 1 &&
+            items.allSatisfy { $0.reason == items.first?.reason } ? items.first?.reason : nil
         let bytes = items.reduce(UInt64(0)) { $0 + $1.bytes }
         VStack(alignment: .leading, spacing: 16) {
-            Text(action == "确认执行" ? "确认执行" : "确认\(action)").font(.system(size: 20, weight: .semibold))
-            Text(plan.effectSummary).foregroundStyle(theme.textSecondary)
+            Label(operation == .update ? "核对更新" : "确认\(action)", systemImage: operation.symbol)
+                .font(.system(size: TalosTheme.typeTitleLg, weight: .semibold))
+            Text(plan.effectSummary).font(.callout).foregroundStyle(theme.textSecondary)
             HStack {
                 Text("共 \(items.count) 项\(bytes > 0 ? " · \(formatBytes(bytes))" : "")").fontWeight(.semibold)
                 Spacer()
-                Text("计划 \(plan.planId.prefix(12))").font(.system(size: 13, design: .monospaced))
+                Image(systemName: "doc.badge.clock").foregroundStyle(theme.textSecondary)
+                    .accessibilityLabel("计划 \(plan.planId)").help("计划 \(plan.planId)")
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(plan.warnings, id: \.self) { warning in
                         Label(displayPath(warning), systemImage: "exclamationmark.triangle").foregroundStyle(theme.attention)
                     }
+                    if let commonReason {
+                        Text(displayPath(commonReason)).font(.callout).foregroundStyle(theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(items) { item in
                         Divider()
                         HStack {
+                            OperationIcon(image: InstalledArtwork.planItem(item, operation: operation, dark: theme.isDark),
+                                          fallback: operation.symbol, size: OrbitArtworkSize.tile, theme: theme)
                             Text(displayPath(item.title))
                             Spacer()
                             if plan.kind == "clean" || plan.kind == "build-artifacts" {
@@ -695,6 +787,10 @@ private struct PlanConfirmationSheet: View {
                             }
                             if item.requiresAdmin { Label("需要授权", systemImage: "lock") }
                             if item.bytes > 0 { Text(formatBytes(item.bytes)).monospacedDigit() }
+                        }
+                        if operation == .update, commonReason == nil, let reason = item.reason {
+                            Text(displayPath(reason)).font(.callout).foregroundStyle(theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         if plan.kind == "deduplicate", let source = item.metadata?.sourcePath {
                             Text("保留来源  " + displayPath(source)).font(.callout).foregroundStyle(theme.textSecondary).textSelection(.enabled)
@@ -713,8 +809,7 @@ private struct PlanConfirmationSheet: View {
             HStack {
                 Spacer()
                 Button("取消", action: onCancel).keyboardShortcut(.cancelAction)
-                Button(action, action: onConfirm).buttonStyle(.borderedProminent)
-                    .tint(plan.effect == "trash" ? theme.danger : theme.primaryBg)
+                Button(action, action: onConfirm).buttonStyle(OrbitPrimaryButton(theme: theme, destructive: plan.effect == "trash"))
                     .disabled(blocked || items.isEmpty || items.count != selected.count)
             }
         }
@@ -725,15 +820,24 @@ private struct PlanConfirmationSheet: View {
 private struct ExecutionResultSheet: View {
     let summary: ExecutionSummary
     let theme: TalosTheme
+    let activity: MutationActivity?
     let onClose: () -> Void
 
+    private var operation: OperationKind {
+        activity?.operation ?? OperationKind(kind: summary.kind, effect: "")
+    }
+
     var body: some View {
+        let byID = Dictionary((activity?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         VStack(alignment: .leading, spacing: 16) {
-            Text("执行结果").font(.system(size: 20, weight: .semibold))
+            Label(operation.result, systemImage: operation.symbol)
+                .font(.system(size: TalosTheme.typeTitleLg, weight: .semibold))
             HStack(spacing: 12) {
                 Text("完成 \(summary.succeeded)")
-                Text("跳过 \(summary.skipped)")
-                Text("失败 \(summary.failed)")
+                let pending = summary.results.filter { $0.status == "handoff" }.count
+                if pending > 0 { Text("待确认 \(pending)") }
+                if summary.skipped > 0 { Text("跳过 \(summary.skipped)") }
+                if summary.failed > 0 { Text("失败 \(summary.failed)") }
                 if summary.partial > 0 { Text("部分完成 \(summary.partial)") }
                 if summary.cancelled > 0 { Text("已停止 \(summary.cancelled)") }
             }
@@ -743,6 +847,9 @@ private struct ExecutionResultSheet: View {
                     ForEach(summary.results) { item in
                         Divider()
                         HStack {
+                            let selected = byID[item.id]
+                            OperationIcon(image: InstalledArtwork.planItem(selected, operation: operation, dark: theme.isDark),
+                                          fallback: operation.symbol, size: OrbitArtworkSize.tile, theme: theme)
                             Text(displayPath(item.title)).fontWeight(.semibold)
                             Spacer()
                             Label(item.statusLabel, systemImage: item.status == "success" ? "checkmark.circle" : "exclamationmark.square")
@@ -754,10 +861,13 @@ private struct ExecutionResultSheet: View {
                 }
             }.frame(height: 240)
             HStack {
-                Text("审计日志  \(displayPath(summary.journalPath))").font(.system(size: 13))
-                    .foregroundStyle(theme.textSecondary).textSelection(.enabled)
+                Button("查看日志", systemImage: "doc.text") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: summary.journalPath)])
+                }
+                .buttonStyle(.borderless)
+                .help(displayPath(summary.journalPath))
                 Spacer()
-                Button("完成", action: onClose).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button("完成", action: onClose).buttonStyle(OrbitPrimaryButton(theme: theme)).keyboardShortcut(.defaultAction)
             }
         }
         .padding(24).frame(width: 560).foregroundStyle(theme.textPrimary).background(.regularMaterial)

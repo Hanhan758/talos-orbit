@@ -53,19 +53,23 @@ struct TalosTheme {
     var borderSubtle: Color { color("border-subtle", fallback: Color(nsColor: .separatorColor)) }
     var borderDefault: Color { color("border-default", fallback: Color(nsColor: .separatorColor)) }
     var borderStrong: Color { color("border-strong", fallback: .secondary) }
-    var borderCurrent: Color { color("border-current", fallback: .accentColor) }
+    // 选择与主操作共用黑白反差。数据系列、产品图标和风险信号保留各自的颜色。
+    var selectionFill: Color { isDark ? .white : .black }
+    var selectionInk: Color { isDark ? .black : .white }
+    var selectionWash: Color { selectionFill.opacity(isDark ? 0.13 : 0.07) }
+    var borderCurrent: Color { selectionFill }
 
     var textPrimary: Color { color("text-primary", fallback: .primary) }
     var textSecondary: Color { color("text-secondary", fallback: .secondary) }
     var textTertiary: Color { color("text-tertiary", fallback: .secondary) }
 
-    var accent: Color { color("action-current-bg", fallback: Color(nsColor: .selectedContentBackgroundColor)) }
-    var accentText: Color { color("action-current-text", fallback: Color(nsColor: .alternateSelectedControlTextColor)) }
-    var currentHover: Color { color("action-current-bg-hover", fallback: accent) }
+    var accent: Color { selectionFill }
+    var accentText: Color { selectionInk }
+    var currentHover: Color { selectionWash }
     var attention: Color { color("action-attention-bg", fallback: .primary) }
-    var primaryBg: Color { color("action-primary-bg", fallback: accent) }
-    var primaryText: Color { color("action-primary-text", fallback: accentText) }
-    var primaryHover: Color { color("action-primary-bg-hover", fallback: primaryBg) }
+    var primaryBg: Color { selectionFill }
+    var primaryText: Color { selectionInk }
+    var primaryHover: Color { Color(white: isDark ? 0.86 : 0.16) }
     var disabled: Color { color("action-disabled-text", fallback: Color(nsColor: .disabledControlTextColor)) }
     var disabledBg: Color { color("action-disabled-bg", fallback: sunken) }
     var success: Color { color("feedback-success-text", fallback: .primary) }
@@ -98,11 +102,11 @@ struct TalosTheme {
     static let typeLabelMd: CGFloat = 13
     static let typeLabelSm: CGFloat = 12
 
-    static let controlMd: CGFloat = 40
+    static let controlMd: CGFloat = 36
     static let controlSm: CGFloat = 32
-    static let radiusSurface: CGFloat = 19
+    static let radiusSurface: CGFloat = 16
     static let radiusControl: CGFloat = 12
-    static let radiusDialog: CGFloat = 22
+    static let radiusDialog: CGFloat = 20
     static let iconDefault: CGFloat = 20
     static let iconCompact: CGFloat = 16
 }
@@ -214,6 +218,7 @@ private struct OrbitPanel: ViewModifier {
 /// 主操作使用同一组语义色，窗口不活跃时也能分辨可用和禁用。
 struct OrbitPrimaryButton: ButtonStyle {
     let theme: TalosTheme
+    var destructive = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.controlActiveState) private var windowState
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -221,12 +226,12 @@ struct OrbitPrimaryButton: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
-        let fill = configuration.isPressed || hovering ? theme.primaryHover : theme.primaryBg
+        let fill = destructive ? theme.danger : configuration.isPressed || hovering ? theme.primaryHover : theme.primaryBg
         let label = configuration.label
             .font(.system(size: 14, weight: .semibold))
             .padding(.horizontal, 16)
             .frame(minHeight: TalosTheme.controlMd)
-            .foregroundStyle(enabled ? theme.primaryText : theme.textSecondary)
+            .foregroundStyle(enabled ? (destructive ? theme.dangerText : theme.primaryText) : theme.textSecondary)
         return Group {
             if !enabled || reduceTransparency {
                 label.background(enabled ? fill : theme.disabledBg, in: Capsule())

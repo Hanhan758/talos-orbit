@@ -19,7 +19,7 @@ struct AiEcosystemView: View {
         VStack(alignment: .leading, spacing: 0) {
             switch store.phase {
             case .idle:
-                StoragePlaceholder(title: "正在准备 AI 生态体检…", scanning: true, theme: t)
+                StoragePlaceholder(title: "尚未检查 AI 应用", scanning: false, theme: t)
             case .scanning(let msg):
                 StoragePlaceholder(title: msg, scanning: true, theme: t)
             case .failed(let msg):
@@ -91,9 +91,10 @@ struct AiEcosystemView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            ZStack(alignment: .bottom) {
+            ZStack {
                 VStack(spacing: 0) {
-                    AiBentoTopDashboard(store: store, summary: summary, compact: compact, theme: t)
+                    AiBentoTopDashboard(store: store, summary: summary, theme: t, blocked: mutationsBlocked,
+                                        cleaning: state.isCleaningAI, review: state.openSelectedAiCleanupConfirm)
                         .padding(.horizontal, hPad)
                         .padding(.top, compact ? OrbitSpace.s12 : OrbitSpace.s16)
                         .padding(.bottom, OrbitSpace.s12)
@@ -102,12 +103,10 @@ struct AiEcosystemView: View {
                         .padding(.horizontal, hPad)
                         .padding(.bottom, OrbitSpace.s12)
 
-                    Divider()
-
                     Group {
                         switch viewMode {
                         case .bento:
-                            AiBentoGridView(store: store, isDark: state.isDarkMode, width: w, theme: t) { profile in
+                            AiBentoGridView(store: store, isDark: state.isDarkMode, width: w, theme: t, readOnly: mutationsBlocked) { profile in
                                 inspectedProfile = profile
                             }
                         case .orbit:
@@ -120,27 +119,13 @@ struct AiEcosystemView: View {
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
 
-                OrbitFloatingOrbButton(
-                    title: "清理",
-                    bytes: store.selectedCleanableBytes,
-                    count: store.selectedItemCount,
-                    isDark: state.isDarkMode,
-                    isExecuting: state.isExecutingMutation,
-                    disabled: store.selectedItemCount == 0 || mutationsBlocked,
-                    theme: t
-                ) {
-                    state.openSelectedAiCleanupConfirm()
-                }
-                .padding(.bottom, OrbitSpace.s20)
-                .help(store.selectedItemCount > 0 ? "核对并移入废纸篓（\(store.selectedItemCount) 项）" : "请先勾选可清理项")
-
-                if state.isExecutingMutation {
+                if state.isCleaningAI {
                     cleaningOverlayTissue(theme: t)
                         .transition(.opacity)
                 }
             }
             .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
-            .animation(.easeInOut(duration: 0.2), value: state.isExecutingMutation)
+            .animation(.easeInOut(duration: 0.2), value: state.isCleaningAI)
         }
     }
 
@@ -148,36 +133,42 @@ struct AiEcosystemView: View {
 
     private func compactFilterTissue(compact: Bool, theme t: TalosTheme) -> some View {
         let counts = store.categoryCounts
+        let filtered = store.selectedCategory != nil || store.selectedTier != nil || !store.searchText.isEmpty
+        let visibleRules = Set(store.filteredProfiles.flatMap(\.items).map(\.ruleId))
+        let hidden = filtered ? store.selectedCleanableItems.filter { !visibleRules.contains($0.ruleId) }.count : 0
         return HStack(spacing: OrbitSpace.s12) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: OrbitSpace.s8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: OrbitSpace.s4) {
                     categoryChip(title: "全部", count: store.allProfiles.count, active: store.selectedCategory == nil, theme: t) {
                         store.selectedCategory = nil
                     }
                     ForEach(AiCategory.allCases) { cat in
-                        let count = counts[cat] ?? 0
-                        if count > 0 {
+                        if let count = counts[cat], count > 0 {
                             categoryChip(title: cat.title, count: count, active: store.selectedCategory == cat, theme: t) {
                                 store.toggleCategory(cat)
                             }
                         }
                     }
-                    if store.selectedCategory != nil || store.selectedTier != nil || !store.searchText.isEmpty {
-                        Button("重置") { store.resetFilters() }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                            .foregroundStyle(t.textSecondary)
+                }.fixedSize()
+                Picker("应用分类", selection: $store.selectedCategory) {
+                    Text("全部 \(store.allProfiles.count)").tag(nil as AiCategory?)
+                    ForEach(AiCategory.allCases) { cat in
+                        if let count = counts[cat], count > 0 {
+                            Text("\(cat.title) \(count)").tag(Optional(cat))
+                        }
                     }
                 }
+                .labelsHidden().pickerStyle(.menu).fixedSize()
             }
-            .frame(minWidth: 0, maxWidth: .infinity)
-
-            if !compact {
-                TextField("搜索…", text: $store.searchText)
-                    .textFieldStyle(.roundedBorder)
-                    .controlSize(.small)
-                    .frame(width: 144)
+            if filtered {
+                Button(hidden > 0 ? "重置 · 另选 \(hidden) 项" : "重置") { store.resetFilters() }
+                    .buttonStyle(.borderless).font(.callout).fixedSize()
+                    .help("显示全部应用，保留现有勾选")
             }
+            Spacer(minLength: 0)
+            TextField("搜索应用", text: $store.searchText)
+                .textFieldStyle(.roundedBorder)
+                .frame(width: compact ? 124 : 148)
         }
     }
 
@@ -189,9 +180,9 @@ struct AiEcosystemView: View {
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(active ? t.primaryText.opacity(0.8) : t.textTertiary)
             }
-            .padding(.horizontal, OrbitSpace.s12).padding(.vertical, OrbitSpace.s4)
-            .background(active ? t.textPrimary : t.well, in: Capsule())
-            .foregroundStyle(active ? t.raised : t.textPrimary)
+            .padding(.horizontal, OrbitSpace.s8).padding(.vertical, OrbitSpace.s4)
+            .background(active ? t.selectionFill : .clear, in: Capsule())
+            .foregroundStyle(active ? t.selectionInk : t.textPrimary)
         }
         .buttonStyle(.plain)
     }
@@ -208,10 +199,10 @@ struct AiEcosystemView: View {
                 TalosBallWebView(isDark: state.isDarkMode, emotion: "40", active: true)
                     .frame(width: 148, height: 148)
                     .allowsHitTesting(false)
-                Text("正在安全移入废纸篓…")
+                Text(state.activity?.title ?? "正在清理 AI 缓存")
                     .font(.headline)
                 if let progress, progress.total > 0 {
-                    Text(displayPath(progress.currentTitle ?? progress.message ?? "正在处理"))
+                    Text(displayPath(state.activity?.detail ?? "正在处理…"))
                         .font(.callout)
                         .foregroundStyle(t.textSecondary)
                         .lineLimit(1)
@@ -219,13 +210,14 @@ struct AiEcosystemView: View {
                         .frame(maxWidth: 340)
                     ProgressView(value: Double(min(progress.completed, progress.total)), total: Double(progress.total))
                         .frame(width: 240)
-                    Text("\(progress.completed) / \(progress.total)")
+                    Text("\(min(progress.completed, progress.total)) / \(progress.total)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(t.textSecondary)
                 } else {
                     ProgressView().controlSize(.small)
                 }
                 Button("停止") { state.cancelActiveMutation() }
+                    .disabled(state.activity?.canCancel != true)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                     .padding(.top, OrbitSpace.s4)

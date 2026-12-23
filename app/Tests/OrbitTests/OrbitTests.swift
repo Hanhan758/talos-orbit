@@ -16,7 +16,8 @@ final class OrbitTests: XCTestCase {
     func testSidebarGroupsKeepPageSelected() {
         XCTAssertEqual(SidebarPage.apps(.startup).sidebarItem, .apps(.uninstall))
         XCTAssertEqual(SidebarPage.apps(.orphans).sidebarItem, .apps(.uninstall))
-        XCTAssertEqual(SidebarPage.apps(.updates).sidebarItem, .apps(.devTools))
+        XCTAssertEqual(SidebarPage.apps(.updates).sidebarItem, .apps(.updates))
+        XCTAssertEqual(SidebarPage.apps(.devTools).sidebarItem, .apps(.devTools))
         XCTAssertEqual(SidebarPage.apps(.ports).sidebarItem, .apps(.ports))
         XCTAssertEqual(SidebarPage.ai.sidebarItem, .ai)
     }

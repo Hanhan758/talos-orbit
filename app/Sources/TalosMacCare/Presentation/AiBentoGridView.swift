@@ -7,144 +7,59 @@ enum AiViewMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-// MARK: - L2 组织：顶部 3 砖 Bento 仪表盘（消灭空旷大长条）
-
 struct AiBentoTopDashboard: View {
     @ObservedObject var store: AiEcosystemStore
     let summary: AiEcosystemSummary
-    let compact: Bool
     let theme: TalosTheme
+    let blocked: Bool
+    let cleaning: Bool
+    let review: () -> Void
 
     var body: some View {
-        let selectedBytes = store.selectedCleanableBytes
-        let selectedCount = store.selectedItemCount
-        let cleanRatio = summary.totalBytes > 0
-            ? min(max(Double(summary.cleanableBytes) / Double(summary.totalBytes), 0.04), 1.0)
-            : 0.0
-        let cleanableApps = store.allProfiles.filter { $0.cleanableBytes > 0 }.count
-
-        HStack(spacing: OrbitSpace.s12) {
-            // 左砖：已选可清理 + 双色比例条
-            VStack(alignment: .leading, spacing: OrbitSpace.s8) {
-                HStack(spacing: OrbitSpace.s4) {
-                    OrbitSafetyDotCell(tier: .safeCache, theme: theme)
-                    Text(selectedCount > 0 ? "已选清理 · \(selectedCount) 项" : "未勾选清理项")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(theme.textSecondary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    if selectedCount > 0 {
-                        Button("取消") { store.clearSelection() }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                            .foregroundStyle(theme.textTertiary)
-                    } else if summary.safeCacheBytes > 0 {
-                        Button("全选") { store.selectSafePreset() }
-                            .buttonStyle(.borderless)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(theme.primaryBg)
-                    }
-                }
-                OrbitNumericBytesCell(
-                    bytes: selectedBytes,
-                    font: .system(size: compact ? 20 : 24, weight: .bold, design: .rounded),
-                    color: theme.primaryBg
-                )
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(theme.well)
-                        Capsule()
-                            .fill(theme.success)
-                            .frame(width: max(geo.size.width * cleanRatio, summary.cleanableBytes > 0 ? 8 : 0))
-                    }
-                }
-                .frame(height: 5)
+        let selected = store.selectedCleanableItems
+        let safe = store.allProfiles.filter { $0.safeCacheBytes > 0 }.count
+        OrbitCleanupSummary(theme: theme, count: selected.count, bytes: selected.reduce(0) { $0 + $1.bytes },
+                            restoringAllowed: safe > 0, disabled: blocked, busy: cleaning,
+                            changePreset: { selected.isEmpty ? store.selectSafePreset() : store.clearSelection() },
+                            review: review) {
+            HStack(spacing: OrbitSpace.s8) {
+                metric(.safeCache, name: "安全缓存", value: "\(safe) 款", symbol: "checkmark.shield",
+                       note: "筛选有安全缓存的应用，共 \(formatBytes(summary.safeCacheBytes))")
+                metric(.protectedAsset, name: "受保护", value: formatBytes(summary.protectedBytes), symbol: "lock",
+                       note: "筛选包含受保护记忆或模型的应用")
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .talosCard(theme, padding: compact ? OrbitSpace.s12 : OrbitSpace.s16)
-
-            // 中砖：已锁定资产（点击可筛选）
-            Button { store.toggleTier(.protectedAsset) } label: {
-                VStack(alignment: .leading, spacing: OrbitSpace.s4) {
-                    HStack(spacing: OrbitSpace.s4) {
-                        OrbitSafetyDotCell(tier: .protectedAsset, theme: theme)
-                        Text("已锁定")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(theme.textSecondary)
-                        Spacer(minLength: 0)
-                        if store.selectedTier == .protectedAsset {
-                            Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(theme.primaryBg)
-                        }
-                    }
-                    Text(formatBytes(summary.protectedBytes))
-                        .font(.system(size: compact ? 18 : 22, weight: .bold, design: .rounded))
-                        .foregroundStyle(theme.textPrimary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                    Text("记忆与模型受保护")
-                        .font(.caption2)
-                        .foregroundStyle(theme.textTertiary)
-                        .lineLimit(1)
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .talosCard(theme, padding: compact ? OrbitSpace.s12 : OrbitSpace.s16)
-                .overlay(
-                    RoundedRectangle(cornerRadius: TalosTheme.radiusSurface, style: .continuous)
-                        .stroke(store.selectedTier == .protectedAsset ? theme.primaryBg.opacity(0.6) : Color.clear, lineWidth: 1.5)
-                )
-            }
-            .buttonStyle(.plain)
-
-            // 右砖：已识别 AI 生态数
-            Button { store.toggleTier(.safeCache) } label: {
-                VStack(alignment: .leading, spacing: OrbitSpace.s4) {
-                    HStack(spacing: OrbitSpace.s4) {
-                        Image(systemName: "sparkles.rectangle.stack")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(theme.textSecondary)
-                        Text("AI 生态")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(theme.textSecondary)
-                        Spacer(minLength: 0)
-                        if store.selectedTier == .safeCache {
-                            Image(systemName: "checkmark").font(.caption2.bold()).foregroundStyle(theme.primaryBg)
-                        }
-                    }
-                    Text("\(summary.appCount) 款")
-                        .font(.system(size: compact ? 18 : 22, weight: .bold, design: .rounded))
-                        .foregroundStyle(theme.textPrimary)
-                        .monospacedDigit()
-                    Text("\(cleanableApps) 款可减负")
-                        .font(.caption2)
-                        .foregroundStyle(cleanableApps > 0 ? theme.success : theme.textTertiary)
-                        .lineLimit(1)
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .talosCard(theme, padding: compact ? OrbitSpace.s12 : OrbitSpace.s16)
-                .overlay(
-                    RoundedRectangle(cornerRadius: TalosTheme.radiusSurface, style: .continuous)
-                        .stroke(store.selectedTier == .safeCache ? theme.success.opacity(0.65) : Color.clear, lineWidth: 1.5)
-                )
-            }
-            .buttonStyle(.plain)
         }
-        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func metric(_ tier: SafetyTier, name: String, value: String, symbol: String, note: String) -> some View {
+        let selected = store.selectedTier == tier
+        return Button { store.toggleTier(tier) } label: {
+            VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+                Label(name, systemImage: symbol).font(.callout).foregroundStyle(selected ? theme.selectionInk : theme.textSecondary)
+                Text(value).font(.system(size: TalosTheme.typeTitleMd, weight: .semibold, design: .rounded))
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(selected ? theme.selectionInk : theme.textPrimary)
+            }
+            .padding(OrbitSpace.s12).frame(maxWidth: .infinity, alignment: .leading)
+            .background(selected ? theme.selectionFill : theme.well.opacity(0.65),
+                        in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).help(note)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
-
-// MARK: - L2 组织：全宽 Bento 磁贴网格（点击磁贴按需展开详情）
 
 struct AiBentoGridView: View {
     @ObservedObject var store: AiEcosystemStore
     let isDark: Bool
     let width: CGFloat
     let theme: TalosTheme
+    var readOnly = false
     let onInspect: (AiAppProfile) -> Void
 
     private var columns: [GridItem] {
-        let count = width >= 880 ? 4 : (width >= 600 ? 3 : 2)
-        return Array(repeating: GridItem(.flexible(), spacing: OrbitSpace.s12), count: count)
+        OrbitTileLayout.grid(width: width - 2 * OrbitSpace.s20, items: max(store.filteredProfiles.count, 6), minimum: 204)
     }
 
     var body: some View {
@@ -161,7 +76,7 @@ struct AiBentoGridView: View {
                 }
                 .padding(.horizontal, width < 720 ? OrbitSpace.s12 : OrbitSpace.s20)
                 .padding(.top, OrbitSpace.s12)
-                .padding(.bottom, 108)
+                .padding(.bottom, OrbitSpace.s16)
             }
         }
     }
@@ -169,73 +84,16 @@ struct AiBentoGridView: View {
     private func bentoTile(_ profile: AiAppProfile) -> some View {
         let hasCleanable = profile.cleanableBytes > 0
         let checked = store.isAppSelected(profile)
-        let ratio = profile.totalBytes > 0
-            ? Double(profile.cleanableBytes) / Double(profile.totalBytes)
-            : 0
-
-        return VStack(alignment: .leading, spacing: OrbitSpace.s8) {
-            HStack(alignment: .top) {
-                AiAppIconView(profile: profile, dark: isDark, size: 34)
-                Spacer(minLength: 4)
-                OrbitSelectionCell(canSelect: hasCleanable, checked: checked, theme: theme) {
-                    store.toggleAppSelection(profile)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(profile.displayName)
-                    .font(.system(size: TalosTheme.typeBodySm, weight: .semibold))
-                    .foregroundStyle(theme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(formatBytes(profile.totalBytes))
-                    .font(.system(size: TalosTheme.typeTitleSm, weight: .bold, design: .rounded))
-                    .foregroundStyle(theme.textPrimary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-            }
-
-            VStack(alignment: .leading, spacing: OrbitSpace.s4) {
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        Capsule().fill(theme.well)
-                        if hasCleanable {
-                            Capsule()
-                                .fill(theme.success)
-                                .frame(width: max(geo.size.width * ratio, 6))
-                        }
-                    }
-                }
-                .frame(height: 4)
-
-                HStack {
-                    Text(hasCleanable ? "可清 \(formatBytes(profile.cleanableBytes))" : profile.category.title)
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(hasCleanable ? theme.success : theme.textTertiary)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(theme.textTertiary)
-                }
-            }
+        let partial = checked && !store.isAppFullySelected(profile)
+        let hint = partial ? "部分已选" : hasCleanable ? "可清 \(formatBytes(profile.cleanableBytes))" : profile.category.title
+        return OrbitStorageTile(name: profile.displayName, bytes: profile.totalBytes, caption: hint,
+                                captionColor: hasCleanable ? theme.success : theme.textSecondary,
+                                checked: checked, selectable: hasCleanable, readOnly: readOnly, theme: theme,
+                                inspect: { onInspect(profile) }, toggle: { store.toggleAppSelection(profile) }) {
+            AiAppIconView(profile: profile, dark: isDark, size: 36)
         }
-        .padding(OrbitSpace.s12)
-        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 2, style: .continuous)
-                .fill(checked ? theme.subtle.opacity(0.65) : theme.raised)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 2, style: .continuous)
-                .stroke(checked ? theme.primaryBg.opacity(0.55) : theme.borderSubtle, lineWidth: checked ? 1.2 : 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: TalosTheme.radiusControl + 2, style: .continuous))
-        .onTapGesture { onInspect(profile) }
     }
 }
-
-// MARK: - L2 组织：Orbit 星轨引力视图（内轨=可清缓存，外轨=锁定记忆）
 
 struct AiOrbitRadialView: View {
     @ObservedObject var store: AiEcosystemStore
@@ -250,10 +108,10 @@ struct AiOrbitRadialView: View {
 
         GeometryReader { geo in
             let cx = geo.size.width / 2
-            let cy = max((geo.size.height - 64) / 2, 160)
-            let baseR = min(geo.size.width, geo.size.height - 64) * 0.44
+            let cy = geo.size.height / 2
+            let baseR = max(0, min(geo.size.width, geo.size.height) / 2 - 36)
             let innerR = max(baseR * 0.56, 86)
-            let outerR = max(baseR * 0.94, 152)
+            let outerR = max(baseR, 152)
 
             ZStack {
                 Circle()
@@ -350,12 +208,17 @@ struct AiAppDetailSheet: View {
                         .monospacedDigit()
                 }
                 Spacer()
-                Toggle("路径", isOn: $store.showRawPaths)
-                    .toggleStyle(.checkbox)
-                    .font(.caption)
-                    .foregroundStyle(theme.textSecondary)
+                Button { store.showRawPaths.toggle() } label: {
+                    Label("路径", systemImage: "folder")
+                        .font(.callout).padding(.horizontal, OrbitSpace.s8).padding(.vertical, OrbitSpace.s4)
+                        .foregroundStyle(store.showRawPaths ? theme.selectionInk : theme.textPrimary)
+                        .background(store.showRawPaths ? theme.selectionFill : theme.well, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(store.showRawPaths ? .isSelected : [])
+                .help(store.showRawPaths ? "隐藏完整路径" : "查看完整路径")
                 Button("完成", action: onClose)
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(OrbitPrimaryButton(theme: theme))
                     .controlSize(.small)
             }
 
@@ -403,13 +266,12 @@ struct AiAppDetailSheet: View {
                 Text(item.plainHint)
                     .font(.caption)
                     .foregroundStyle(theme.textSecondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if store.showRawPaths {
                     Text(displayPath(item.path))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(theme.textTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(theme.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
                 }
             }

@@ -20,7 +20,10 @@ mod uninstall;
 pub use uninstall::{execute_uninstall_grouped,validate_uninstall_selection};
 mod commands;
 pub use commands::{execute_update_checked,execute_update_item};
-use commands::{find_brew,trusted_tool,tool_version,brew_command};
+use commands::{trusted_tool,tool_version};
+mod inventory;
+mod updates;
+pub use updates::{scan_updates,UpdateReport,Preflight,execute_preflighted,preflight_updates,validate_update_selection};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,53 +70,12 @@ pub struct StartupEntry {
     pub reason: String,
 }
 
-/// 全核并行扫描 `/Applications` 与 `~/Applications`
 pub fn list_installed_apps(home_root: &Path) -> Vec<InstalledApp> {
-    let running_exes = running_executable_paths();
-    let app_paths: Vec<PathBuf> = [PathBuf::from("/Applications"), home_root.join("Applications")]
-        .into_iter()
-        .filter_map(|r| fs::read_dir(r).ok())
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("app"))
-        .collect();
-
-    let mut apps: Vec<InstalledApp> = app_paths
-        .par_iter()
-        .filter_map(|p| inspect_app_bundle(p, &running_exes))
-        .collect();
-    apps.sort_by_key(|a| a.name.to_lowercase());
-    apps
+    inventory::scan(home_root,true)
 }
 
 fn inspect_app_bundle(path: &Path, running_exes: &HashSet<String>) -> Option<InstalledApp> {
-    let plist_path = talos_security::fs_guard::canonical_no_symlink(path.join("Contents/Info.plist").to_str()?).ok()?;
-    let dict = plist::Value::from_file(plist_path).ok()?.into_dictionary()?;
-    let bundle_id = dict.get("CFBundleIdentifier")?.as_string()?.trim().to_string();
-    if bundle_id.is_empty() { return None; }
-    let name = dict.get("CFBundleDisplayName").or_else(|| dict.get("CFBundleName")).and_then(|v| v.as_string())
-        .map(String::from)
-        .unwrap_or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| bundle_id.clone()));
-    let version = dict.get("CFBundleShortVersionString").or_else(|| dict.get("CFBundleVersion"))
-        .and_then(|v| v.as_string()).unwrap_or("未知").to_string();
-
-    let path_str = path.to_string_lossy().into_owned();
-    let running = running_exes.iter().any(|exe| exe.starts_with(&path_str));
-    let (protected, protected_reason) = if bundle_id == "local.talos.orbit" || bundle_id == "local.talos.mac-care" {
-        (true, Some("当前正在使用的 TALOS Orbit 本体受保护。".into()))
-    } else if bundle_id.starts_with("com.apple.") && path_str.starts_with("/System/") {
-        (true, Some("macOS 系统内置应用受保护。".into()))
-    } else if running {
-        (true, Some("应用正在运行中，请先退出后再卸载。".into()))
-    } else {
-        (false, None)
-    };
-
-    Some(InstalledApp {
-        id: format!("app:{bundle_id}:{path_str}"), name, bundle_id, version, path: path_str,
-        bytes: accurate_dir_size(path), running, protected, protected_reason,
-    })
+    inventory::inspect(path,running_exes,true)
 }
 
 pub fn build_uninstall_plan_items(home_root: &Path, app_paths: &[String], all_apps: &[InstalledApp]) -> Vec<PlanItem> {
@@ -133,7 +95,7 @@ pub fn build_uninstall_plan_items_with_protected(home_root: &Path, app_paths: &[
 
     for raw in app_paths {
         let app_path = PathBuf::from(raw);
-        if !all_apps.iter().any(|a| a.path == *raw) { continue; }
+        if !all_apps.iter().any(|a| a.path == *raw && !a.protected) { continue; }
         let Some(info) = inspect_app_bundle(&app_path, &running_exes) else { continue };
         if !all_apps.iter().any(|a|a.path==*raw && a.bundle_id==info.bundle_id) {continue}
         let app_id=uninstall::bundle_key(&app_path,&info.bundle_id);
@@ -252,49 +214,6 @@ fn move_to_system_trash(path: &Path) -> Result<(), String> {
     }
 }
 
-pub fn scan_brew_cask_updates(cancelled: &Arc<AtomicBool>) -> (Vec<PlanItem>, Vec<String>) {
-    let Some(brew) = find_brew() else {
-        return (Vec::new(), vec!["未检测到 Homebrew；其他应用与编程工具请通过官方入口更新。".into()]);
-    };
-    let mut cmd = brew_command(&brew);
-    cmd.args(["outdated", "--json=v2"]);
-    let Ok(SupervisedOutput::Finished(out)) = run_supervised(&mut cmd, Duration::from_secs(30), cancelled) else {
-        return (Vec::new(), vec!["查询 Homebrew 更新超时或已取消。".into()]);
-    };
-    if !out.status.success() {return (vec![],vec!["无法读取当前 Homebrew 软件清单。".into()])}
-    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else { return (Vec::new(), Vec::new()); };
-    let mut items = Vec::new();
-
-    // 1. 桌面应用（Cask）
-    for c in val.get("casks").and_then(|v| v.as_array()).into_iter().flatten() {
-        let Some(token) = c.get("name").and_then(|v| v.as_str()) else { continue };
-        let cur = c.get("installed_versions").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()).unwrap_or("未知");
-        let tgt = c.get("current_version").and_then(|v| v.as_str()).unwrap_or("最新");
-        items.push(PlanItem {
-            id: format!("brew-cask-{token}"), title: format!("{token} ({cur} → {tgt})"),
-            category: "桌面应用 (Cask)".into(), group: Some("桌面应用".into()), path: None, bytes: 0,
-            protected: false, selected_by_default: false, requires_admin: false,
-            reason: Some("由本机 Homebrew Cask 执行版本绑定更新。".into()), snapshot: None,
-            metadata: json!({ "installedVersions":c.get("installed_versions"),"brewIdentity":commands::brew_identity(&brew),"provider": "homebrew-cask", "token": token, "currentVersion": cur, "targetVersion": tgt }),
-        });
-    }
-
-    // 2. 编程工具与命令行包（Formula，如 node / rust / go / python / git / uv 等）
-    for f in val.get("formulae").and_then(|v| v.as_array()).into_iter().flatten() {
-        let Some(name) = f.get("name").and_then(|v| v.as_str()) else { continue };
-        let cur = f.get("installed_versions").and_then(|v| v.as_array()).and_then(|a| a.first()).and_then(|v| v.as_str()).unwrap_or("未知");
-        let tgt = f.get("current_version").and_then(|v| v.as_str()).unwrap_or("最新");
-        items.push(PlanItem {
-            id: format!("brew-formula-{name}"), title: format!("{name} ({cur} → {tgt})"),
-            category: "编程工具 (Formula)".into(), group: Some("编程工具".into()), path: None, bytes: 0,
-            protected: false, selected_by_default: false, requires_admin: false,
-            reason: Some("由本机 Homebrew Formula 执行版本绑定升级。".into()), snapshot: None,
-            metadata: json!({ "installedVersions":f.get("installed_versions"),"brewIdentity":commands::brew_identity(&brew),"provider": "homebrew-formula", "token": name, "currentVersion": cur, "targetVersion": tgt }),
-        });
-    }
-    (items, Vec::new())
-}
-
 /// 全核并行极速探测本机编程工具与运行时（不阻塞等 brew Ruby，毫秒级返回；更新由 updates-plan 异步合并）
 pub fn list_dev_tools(home_root: &Path, _cancelled: &Arc<AtomicBool>) -> Vec<DevToolEntry> {
     let specs: &[(&str, &str, &str, &str, Option<&str>)] = &[
@@ -335,7 +254,10 @@ pub fn list_dev_tools(home_root: &Path, _cancelled: &Arc<AtomicBool>) -> Vec<Dev
         Some(DevToolEntry {
             id: format!("tool:{bin}"), name: display.into(), category: cat.into(), version, path: path_str,
             manager: manager.into(), has_update: false, latest_version: None,
-            brew_formula: formula_hint.filter(|_| manager == "Homebrew").map(String::from),
+            brew_formula: formula_hint.filter(|_| manager == "Homebrew").map(|hint| {
+                resolved_s.split_once("/Cellar/").and_then(|(_,rest)|rest.split('/').next())
+                    .filter(|s|!s.is_empty()).unwrap_or(hint).to_owned()
+            }),
         })
     }).collect();
     tools.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.cmp(&b.name)));
@@ -383,7 +305,8 @@ pub fn build_startup_plan_items(home_root: &Path, labels: &[String], enable: boo
         title: e.label.clone(), category: "用户启动项".into(), group: Some(e.domain.clone()),
         path: Some(e.path.clone()), bytes: 0, protected: !e.manageable, selected_by_default: e.manageable, requires_admin: false,
         reason: Some(e.reason), snapshot: capture_snapshot(Path::new(&e.path)).ok(),
-        metadata: json!({ "label": e.label, "enable": enable }),
+        metadata: json!({ "label": e.label, "enable": enable,
+            "iconPath": e.program.as_deref().filter(|path| e.program_exists && path.contains(".app/")) }),
     }).collect()
 }
 

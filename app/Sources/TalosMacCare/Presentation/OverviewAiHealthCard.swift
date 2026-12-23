@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 首页「AI 生态空间」组织卡（L1 细胞 + L0 语义令牌 + 4px 节奏）
+/// 保护容量与可清理的安全缓存分列。操作仍通过原有的 AI 清理确认流程。
 struct OverviewAiHealthCard: View {
     @ObservedObject var state: AppState
     @ObservedObject var store: AiEcosystemStore
@@ -8,63 +8,79 @@ struct OverviewAiHealthCard: View {
     var body: some View {
         let t = state.theme
         let summary = store.summary
-        HStack(spacing: OrbitSpace.s16) {
-            VStack(alignment: .leading, spacing: OrbitSpace.s4) {
-                HStack(spacing: OrbitSpace.s8) {
-                    OrbitSafetyDotCell(tier: summary.safeCacheBytes > 0 ? .safeCache : .protectedAsset, theme: t)
-                    Text("AI 生态空间").font(.headline)
-                    if case .loaded = store.phase {
-                        Text("· \(summary.appCount) 个应用")
-                            .font(.callout)
-                            .foregroundStyle(t.textSecondary)
-                    }
-                }
-                switch store.phase {
-                case .idle, .scanning:
-                    HStack(spacing: OrbitSpace.s8) {
-                        ProgressView().controlSize(.mini)
-                        Text("正在扫描本机 AI 应用缓存与记忆…")
-                            .font(.callout)
-                            .foregroundStyle(t.textSecondary)
-                    }
-                case .failed(let msg):
-                    Text(msg).font(.caption).foregroundStyle(t.attention).lineLimit(1)
-                case .loaded:
-                    HStack(spacing: OrbitSpace.s12) {
-                        HStack(spacing: OrbitSpace.s4) {
-                            Text("可清理").font(.callout).foregroundStyle(t.textSecondary)
-                            OrbitNumericBytesCell(
-                                bytes: summary.safeCacheBytes,
-                                font: .callout.weight(.semibold),
-                                color: t.textPrimary
-                            )
-                        }
-                        Label("已锁定 \(formatBytes(summary.protectedBytes))", systemImage: "lock.fill")
-                            .font(.callout)
-                            .foregroundStyle(t.textSecondary)
-                            .monospacedDigit()
-                    }
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
+        VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: OrbitSpace.s8) {
-                Button("查看") { state.selectedPage = .ai }
-                    .buttonStyle(.bordered)
-                    .controlSize(.regular)
-
-                Button {
-                    state.openSafeAiCleanupConfirm()
-                } label: {
-                    Label("清理", systemImage: "sparkles")
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-                .disabled(summary.safeCacheBytes == 0 || state.isExecutingMutation || state.gateStatus?.locked == true)
-                .help("仅清理可安全重建的 AI 界面与运行日志缓存，自动跳过记忆与模型")
+                Text("AI 生态空间").font(.headline)
+                Spacer(minLength: 0)
+                Button { state.selectedPage = .ai } label: {
+                    HStack(spacing: OrbitSpace.s4) {
+                        Text("查看")
+                        Image(systemName: "chevron.right")
+                    }
+                }.buttonStyle(.link).font(.callout).help("查看 AI 应用和资产")
             }
-            .fixedSize()
+            Spacer(minLength: OrbitSpace.s8)
+            switch store.phase {
+            case .idle:
+                Label("未检查", systemImage: "circle")
+                    .foregroundStyle(t.textSecondary)
+            case .scanning:
+                HStack(spacing: OrbitSpace.s8) {
+                    ProgressView().controlSize(.small)
+                    Text("正在扫描 AI 应用…").foregroundStyle(t.textSecondary)
+                }
+            case .failed(let message):
+                VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+                    Label("扫描失败", systemImage: "exclamationmark.triangle").foregroundStyle(t.attention)
+                    Text(displayPath(message)).font(.callout).foregroundStyle(t.textSecondary)
+                        .lineLimit(2).help(displayPath(message))
+                }
+            case .loaded:
+                appPreview(count: summary.appCount)
+                Spacer(minLength: OrbitSpace.s8)
+                VStack(spacing: OrbitSpace.s8) {
+                    amount("可清理", bytes: summary.safeCacheBytes, symbol: "sparkles")
+                    Button { state.selectedPage = .ai } label: {
+                        amount("已保护", bytes: summary.protectedBytes, symbol: "lock.fill")
+                    }
+                    .buttonStyle(.plain).help("查看 AI 资产保护范围")
+                }
+            }
+            Spacer(minLength: OrbitSpace.s8)
+            if case .loaded = store.phase {
+                Button("核对 AI 缓存…") { state.openSafeAiCleanupConfirm() }
+                    .buttonStyle(.bordered)
+                    .disabled(summary.safeCacheBytes == 0 || state.isExecutingMutation || state.gateStatus?.locked == true)
+                    .help("仅核对可安全重建的缓存，保留记忆与模型。确认后移入废纸篓。")
+                    .frame(minHeight: TalosTheme.controlSm)
+            } else if !store.phase.isScanning {
+                Button("重新检查") { state.auditAiAssets() }
+                    .disabled(state.isExecutingMutation)
+                    .frame(minHeight: TalosTheme.controlSm)
+            }
         }
-        .padding(.vertical, OrbitSpace.s16)
+    }
+
+    private func appPreview(count: Int) -> some View {
+        let profiles = store.allProfiles.sorted { $0.totalBytes > $1.totalBytes }.prefix(3)
+        return HStack(spacing: OrbitSpace.s8) {
+            ForEach(profiles) { profile in
+                AiAppIconView(profile: profile, dark: state.isDarkMode, size: OrbitArtworkSize.compact)
+                    .help("\(profile.displayName) · \(formatBytes(profile.totalBytes))")
+            }
+            Spacer(minLength: 0)
+            Text("\(count) 个应用").font(.callout.monospacedDigit())
+                .foregroundStyle(state.theme.textSecondary).fixedSize()
+        }
+    }
+
+    private func amount(_ label: String, bytes: UInt64, symbol: String) -> some View {
+        HStack(spacing: OrbitSpace.s8) {
+            Label(label, systemImage: symbol).font(.body).foregroundStyle(state.theme.textSecondary)
+            Spacer(minLength: 0)
+            Text(formatBytes(bytes)).fixedSize()
+                .font(.system(size: TalosTheme.typeTitleSm, weight: .semibold, design: .rounded).monospacedDigit())
+        }
+        .contentShape(Rectangle())
     }
 }

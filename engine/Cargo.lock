@@ -603,8 +603,10 @@ dependencies = [
 name = "talos-apps"
 version = "2.5.1"
 dependencies = [
+ "base64",
  "hex",
  "jwalk",
+ "libc",
  "plist",
  "rayon",
  "serde",

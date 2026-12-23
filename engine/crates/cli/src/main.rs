@@ -141,6 +141,10 @@ fn main() {
 
     let op = args.get(1).cloned().unwrap_or_else(|| if invoked_as_orbit { "--help".into() } else { "ping".into() });
     let want_json = args.iter().any(|a| a == "--json");
+    if op=="execute" && args.iter().any(|a|a=="--dry-run") {
+        println!("{}", json!(EngineResponse::failure(&op,None,"DRY_RUN","未执行任何操作。核验更新计划请使用 updates-preflight。",false)));
+        return;
+    }
     let want_human = args.iter().any(|a| a == "--human") || (invoked_as_orbit && !want_json);
 
     if matches!(op.as_str(), "-h" | "--help" | "help") {
@@ -156,7 +160,7 @@ fn main() {
     let needs_signal_bridge = matches!(
         op.as_str(),
         "growth-scan" | "ai-depth" | "projects-audit" | "backup-audit" | "duplicates-plan" | "serve" | "mcp" | "watch-status" | "disk-scan" | "artifacts-plan" | "clean-plan" | "orphans-plan"
-            | "ai-assets-audit" | "updates-plan" | "execute" | "clean" | "orphans" | "ai-audit"
+            | "ai-assets-audit" | "updates-plan" | "updates" | "updates-preflight" | "execute" | "clean" | "orphans" | "ai-audit"
     );
     if needs_signal_bridge {
         install_signal_handlers();
@@ -234,7 +238,7 @@ fn main() {
         "tools" => Some("dev-tools"),
         _ => None,
     };
-    let skip_stdin = readonly_alias.is_some() || op == "status";
+    let skip_stdin = readonly_alias.is_some() || matches!(op.as_str(),"status" | "updates");
     let payload: Value = if skip_stdin || unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
         json!({})
     } else {
@@ -464,9 +468,28 @@ fn dispatch(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> Engi
             let items = talos_apps::build_uninstall_plan_items_with_protected(&home, &paths, &talos_apps::list_installed_apps(&home), &cfg.custom_protected_paths);
             save_plan(op, job_id, PlanKind::Uninstall, PlanEffect::Trash, items, vec!["共享数据与运行中应用已自动保护。".into()], json!({}))
         }
-        "updates-plan" => {
-            let (items, warns) = talos_apps::scan_brew_cask_updates(cancel);
-            save_plan(op, job_id, PlanKind::AppUpdate, PlanEffect::Update, items, warns, json!({}))
+        "updates-preflight" => {
+            let Some(plan_id)=p["planId"].as_str() else{return err("BAD_REQUEST","缺少计划编号。".into())};
+            if !state_root().join("hmac.key").is_file(){return err("INVALID_PLAN","未找到已签发的计划。".into());}
+            let plan=match open_sec().and_then(|(store,_,_,_)|store.load_ready(plan_id).map_err(|e|e.to_string())){
+                Ok(plan) if plan.kind==PlanKind::AppUpdate && plan.effect==PlanEffect::Update=>plan,
+                _=>return err("INVALID_PLAN","没有有效的待核对更新计划。".into()),
+            };
+            let checks=talos_apps::preflight_updates(&plan.items,&home,cancel);
+            ok(json!({"readOnly":true,"planId":plan_id,"checks":checks}))
+        }
+        "updates" | "updates-plan" => {
+            let report = talos_apps::scan_updates(&home, cancel);
+            if cancel.load(Ordering::Acquire) {
+                return err("CANCELLED", "更新检查已取消。".into());
+            }
+            if op == "updates" { return ok(json!(report)); }
+            let mut response = save_plan(op, job_id, PlanKind::AppUpdate, PlanEffect::Update,
+                report.items, report.warnings, json!({}));
+            if let Some(data) = response.data.as_mut() {
+                data["findings"] = json!(report.findings);
+            }
+            response
         }
         "startup-list" => ok(json!({ "items": talos_apps::list_user_startup_items(&home) })),
         "startup-plan" => {
@@ -542,6 +565,35 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
     if plan.kind==PlanKind::Uninstall && let Err(e)=talos_apps::validate_uninstall_selection(&mut targets) {
         return refuse(lease,"UNINSTALL_GROUP",e);
     }
+    let update_checks=if plan.kind==PlanKind::AppUpdate {
+        if plan.effect!=PlanEffect::Update || p["confirmUpdates"]!=true || p.get("dryRun").is_some(){
+            return refuse(lease,"CONFIRM_UPDATES","请先核对更新清单。只读检查使用 updates-preflight。".into());
+        }
+        if let Err(e)=talos_apps::validate_update_selection(&targets) {
+            return refuse(lease,"UPDATE_GROUP",e);
+        }
+        // 先处理依赖管理器的项目，最后才替换管理器本身。
+        targets.sort_by_key(|item|match item.metadata["updateId"].as_str(){
+            Some("tool:brew")=>3,
+            Some("cli:rustup"|"cli:bun"|"formula:uv"|"js:system:npm")=>2,
+            Some(name) if name.starts_with("formula:")=>1,
+            _=>0,
+        });
+        let checks=talos_apps::preflight_updates(&targets,&home_dir(),cancel);
+        if cancel.load(Ordering::Acquire) || store.load_ready(plan_id).is_err() {
+            return refuse(lease,"UPDATE_ABORTED","预检已取消或计划已过期，未启动更新。".into());
+        }
+        // 身份或顺序不匹配时整批拒绝。个别版本漂移时，无关的软件仍可按原确认执行。
+        if checks.len()!=targets.len() || checks.iter().zip(&targets).any(|(c,i)|c.id!=i.id) {
+            return refuse(lease,"UPDATE_IDENTITY","复核清单身份与原计划不一致，未执行。".into());
+        }
+        if !checks.iter().any(|c| matches!(c.state,"ready"|"interactive")) {
+            let reasons:Vec<_>=checks.iter().zip(&targets).filter(|(c,_)|!matches!(c.state,"ready"|"interactive"))
+                .map(|(c,i)|format!("{} · {}",i.title,c.reason)).collect();
+            return refuse(lease,"UPDATE_CHANGED",format!("尚未执行。请刷新后核对这些项目。{}",reasons.join(" / ")));
+        }
+        checks
+    }else{Vec::new()};
     plan.state = PlanState::Running;
     if let Err(e) = store.write_plan(&plan) { return refuse(lease,"PLAN_CLAIM", e.to_string()); }
     let mut journal = match ExecutionJournal::create(&journals_dir, key, plan_id, &selected_ids, job_id) {
@@ -566,7 +618,7 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
             results.extend(rem);
             break;
         }
-        emit_progress(job_id, &mut seq, idx as u64, total, Some(item.title.clone()));
+        emit_progress(job_id, &mut seq, idx as u64, total, item);
         if let Err(e) = journal.intent(&item.id, &item.title) {
             problems.push(format!("执行意图未写入，本次操作已中止：{e}"));
             results.push(ExecutionItemResult { id: item.id.clone(), title: item.title.clone(), status: ItemStatus::Failed, bytes: 0, message: e.to_string() });
@@ -583,7 +635,10 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
                 talos_cleaner::execute_clean_item_with_protected(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths)
             }
             PlanKind::Uninstall => talos_apps::execute_uninstall_grouped(item, sandbox_trash.as_deref(), &cfg.custom_protected_paths,&results),
-            PlanKind::AppUpdate => {let (r,done)=talos_apps::execute_update_checked(item,cancel);settled=done;r},
+            PlanKind::AppUpdate => match update_checks.get(idx) {
+                Some(check)=>{let (r,done)=talos_apps::execute_preflighted(item,check,&home_dir(),cancel);settled=done;r},
+                None=>skip("缺少对应的预检结果。".into()),
+            },
             PlanKind::StartupEnable | PlanKind::StartupDisable => {let (r,done)=talos_apps::execute_startup_checked(item,cancel);settled=done;r},
             }
         };
@@ -602,10 +657,10 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
             res.message.push_str(" 子任务尚未确认退出，已锁定修改，须复核后再操作。");
         }
         if let Err(e)=journal.result(&res){ problems.push(format!("执行回执写入失败：{e}")); }
-        let interrupted = res.status==ItemStatus::Partial || res.status==ItemStatus::Cancelled;
+        let interrupted = must_stop_batch(res.status,settled);
         results.push(res);
         if interrupted || !problems.is_empty() || !settled {break;}
-        emit_progress(job_id, &mut seq, (idx + 1) as u64, total, Some(item.title.clone()));
+        emit_progress(job_id, &mut seq, (idx + 1) as u64, total, item);
     }
 
     if results.len()<targets.len() {
@@ -635,9 +690,22 @@ fn execute_plan(op: &str, job_id: &str, p: &Value, cancel: &Arc<AtomicBool>) -> 
     }))
 }
 
-fn emit_progress(job_id: &str, seq: &mut u64, completed: u64, total: u64, title: Option<String>) {
+fn must_stop_batch(status:ItemStatus,settled:bool)->bool {
+    !settled || matches!(status,ItemStatus::Partial|ItemStatus::Cancelled)
+}
+
+#[test]
+fn download_failure_is_independent_but_uncertain_writes_and_cancel_stop_the_batch(){
+    assert!(!must_stop_batch(ItemStatus::Failed,true));
+    assert!(!must_stop_batch(ItemStatus::Skipped,true));
+    assert!(must_stop_batch(ItemStatus::Partial,true));
+    assert!(must_stop_batch(ItemStatus::Cancelled,true));
+    assert!(must_stop_batch(ItemStatus::Failed,false));
+}
+
+fn emit_progress(job_id: &str, seq: &mut u64, completed: u64, total: u64, item: &PlanItem) {
     *seq += 1;
-    let ev = ProgressEvent { event_type: "progress".into(), job_id: job_id.into(), sequence: *seq, phase: "executing".into(), completed, total, current_title: title, message: None, timestamp: now_iso8601() };
+    let ev = ProgressEvent { event_type: "progress".into(), job_id: job_id.into(), sequence: *seq, phase: "executing".into(), completed, total, current_title: Some(item.title.clone()), item_id: Some(item.id.clone()), message: None, timestamp: now_iso8601() };
     if let Ok(line) = serde_json::to_string(&ev) { let _ = writeln!(io::stderr().lock(), "{line}"); }
 }
 
@@ -663,6 +731,8 @@ fn print_cli_help() {
           ai-audit             AI 资产体检（受保护模型权重/记忆库 vs 可清理缓存）\n  \
           growth-scan / ai-depth / projects-audit / backup-audit / duplicates-plan  存储体检（JSON）\n  \
           ports                探测本地开发 / Agent / MCP 监听端口\n  \
+          updates-preflight    再次核实已签发的更新计划（标准输入传入 planId，不执行）\n  \
+          updates              联网检查系统、应用、全局工具及依赖版本（不执行升级）\n  \
           tools                并行探测 15 项编程工具版本与管理来源\n  \
           mcp                  启动只读 MCP (Model Context Protocol) stdio 服务\n\n\
         全局选项:\n  \
@@ -744,6 +814,15 @@ fn run_human_cli(op: &str, _extra: &[String], cancel: &Arc<AtomicBool>) -> bool 
                 let ctl = if p.manageable { "可停" } else { "保护" };
                 println!("  :{:<5}  [{}] {:<14}  PID {:<6}  {:>8}  {}", p.port, ctl, p.category, p.pid, fmt_bytes(p.memory_bytes), p.process_name);
             }
+            true
+        }
+        "updates" => {
+            let report = talos_apps::scan_updates(&home, cancel);
+            println!("可用更新 {} 项，检查结果共 {} 项",report.items.len(),report.findings.len());
+            for item in report.items {
+                println!("  {}  {}", item.title, item.reason.unwrap_or_default());
+            }
+            for warning in report.warnings {eprintln!("{warning}");}
             true
         }
         "tools" | "dev-tools" => {

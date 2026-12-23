@@ -1,4 +1,30 @@
+import AppKit
 import SwiftUI
+
+/// 依据引擎的构建类型取工具原图，不以项目名猜测软件归属。
+struct ArtifactArtwork: View {
+    let item: PlanItem
+    let identity: ArtifactIdentity
+    let theme: TalosTheme
+
+    private var image: NSImage? {
+        if let icon = InstalledArtwork.icon(item.path) { return icon }
+        switch identity.stack {
+        case "Xcode":
+            let id = "com.apple.dt.Xcode"
+            return InstalledArtwork.icon(NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)?.path, identity: id)
+        case "Swift": return DevToolLogoView.loadLogo(key: "swift")
+        case "Rust": return DevToolLogoView.loadLogo(key: "rustc")
+        case "Node.js": return DevToolLogoView.loadLogo(key: "node")
+        case "Python": return DevToolLogoView.loadLogo(key: "python3")
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        OperationIcon(image: image, fallback: identity.symbol, size: OrbitArtworkSize.tile, theme: theme)
+    }
+}
 
 /// 只用于展示与筛选。原始路径、计划 ID 和受保护状态始终来自引擎。
 struct ArtifactIdentity {
@@ -62,39 +88,47 @@ struct ArtifactSummary: View {
     @State private var hover: String?
 
     var body: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: OrbitSpace.s12) {
+            chart
+                .talosCard(theme, padding: OrbitSpace.s12)
+            VStack(spacing: OrbitSpace.s12) {
+                shortcut(false, totals.eligible)
+                shortcut(true, totals.locked)
+            }
+            .frame(minWidth: 172, idealWidth: 188, maxWidth: 208)
+        }
+    }
+
+    private var chart: some View {
+        HStack(spacing: OrbitSpace.s12) {
             CapacityRing(parts: totals.parts, value: formatBytes(totals.total), caption: "合计", theme: theme,
                          focus: $hover, selection: selection, pointSize: 16, pick: toggle)
-                .frame(width: 152, height: 125)
-            LazyVGrid(columns: [GridItem(.flexible(),spacing: 12), GridItem(.flexible())],spacing: 3) {
+                .frame(width: 136, height: 112)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: OrbitSpace.s12), GridItem(.flexible())], spacing: OrbitSpace.s4) {
                 ForEach(totals.parts) { part in
+                    let active = selection == part.id
                     Button { toggle(part.id) } label: {
-                        HStack(spacing: 6) {
-                            Circle().fill(part.color.gradient).frame(width: 9, height: 9)
+                        HStack(spacing: OrbitSpace.s4) {
+                            Circle().fill(part.color.gradient).frame(width: 8, height: 8)
                             Text(part.name).font(.system(size: 13, weight: .medium))
                             Spacer(minLength: 0)
-                            Text(formatBytes(part.bytes)).font(.callout).monospacedDigit().foregroundStyle(theme.textSecondary)
-                        }.lineLimit(1).minimumScaleFactor(0.8).padding(.horizontal,7).frame(height: 29)
-                            .background(part.color.opacity(selection == part.id ? 0.16 : hover == part.id ? 0.08 : 0),
-                                        in: RoundedRectangle(cornerRadius: 8)).contentShape(Rectangle())
+                            Text(formatBytes(part.bytes)).font(.callout).monospacedDigit()
+                                .foregroundStyle(active ? theme.selectionInk : theme.textSecondary)
+                        }.lineLimit(1).minimumScaleFactor(0.9).padding(.horizontal, OrbitSpace.s8).frame(height: TalosTheme.controlSm)
+                            .foregroundStyle(active ? theme.selectionInk : theme.textPrimary)
+                            .background(active ? theme.selectionFill : hover == part.id ? theme.selectionWash : .clear,
+                                        in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl)).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                         .onHover { over in
                             if over { hover = part.id } else if hover == part.id { hover = nil }
                         }
                         .accessibilityAddTraits(selection == part.id ? .isSelected : [])
-                        .help(selection == part.id ? "取消类型筛选" : "仅显示 " + part.name)
+                        .help("\(part.name) · \(formatBytes(part.bytes)) · " + (selection == part.id ? "取消筛选" : "只看此类"))
                 }
             }
-            .frame(minWidth: 258, maxWidth: .infinity)
-            Divider().frame(height: 82)
-            VStack(spacing: 5) {
-                shortcut(false, totals.eligible)
-                shortcut(true, totals.locked)
-            }.frame(minWidth: 167,idealWidth: 190,maxWidth: 214)
+            .frame(minWidth: 252, maxWidth: .infinity)
         }
         .frame(maxWidth: .infinity)
-        .padding(.horizontal, 15).padding(.vertical, 4)
-        .talosCard(theme,padding: 0)
     }
 
     private func toggle(_ key: String) {
@@ -102,19 +136,24 @@ struct ArtifactSummary: View {
     }
 
     private func shortcut(_ locked: Bool,_ bytes: UInt64) -> some View {
-        let tint = locked ? theme.textSecondary : theme.success
         let title = locked ? "受保护" : "可清理"
+        let active = activeScope == title
         return Button { chooseScope(locked) } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: OrbitSpace.s4) {
                 Image(systemName: locked ? "lock.fill" : "checkmark.circle.fill")
                 Text(title).font(.callout)
                 Spacer(minLength: 0)
                 Text(formatBytes(bytes)).font(.system(size: 16, weight: .semibold, design: .rounded))
-                    .monospacedDigit().minimumScaleFactor(0.72)
-            }.foregroundStyle(tint).lineLimit(1).padding(.horizontal,9).frame(height: 35)
-                .background(tint.opacity(activeScope == title ? 0.14 : 0), in: RoundedRectangle(cornerRadius: 10))
+                    .monospacedDigit().minimumScaleFactor(0.84)
+            }.lineLimit(1).frame(height: TalosTheme.controlMd)
+                .foregroundStyle(active ? theme.selectionInk : theme.textPrimary)
+                .padding(OrbitSpace.s12)
+                .background(active ? theme.selectionFill : .clear)
+                .talosCard(theme, padding: 0, border: active ? theme.selectionFill : theme.borderSubtle)
                 .contentShape(Rectangle())
-        }.buttonStyle(.plain).help("按“" + title + "”筛选全部项目")
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(activeScope == title ? .isSelected : [])
+            .help(activeScope == title ? "取消筛选" : "仅显示" + title + "项目")
     }
 }
 
@@ -128,56 +167,88 @@ struct ArtifactTable: View {
     let inspect: (String) -> Void
 
     var body: some View {
-        Table(items, selection: $inspectedID) {
-            TableColumn("") { item in
-                if item.protected {
-                    Image(systemName: "lock.fill").foregroundStyle(.secondary)
-                        .accessibilityLabel("受保护").help(item.reason ?? "受保护")
-                } else {
-                    Toggle("选择 " + (identities[item.id]?.project ?? item.title), isOn: Binding(
-                        get: { selection.contains(item.id) },
-                        set: { checked in
-                            guard !readOnly, !item.protected else { return }
-                            if checked { selection.insert(item.id) } else { selection.remove(item.id) }
+        VStack(spacing: OrbitSpace.s4) {
+            HStack(spacing: OrbitSpace.s8) {
+                Color.clear.frame(width: 24, height: 1)
+                Text("项目").frame(maxWidth: .infinity, alignment: .leading)
+                Text("目录").frame(maxWidth: .infinity, alignment: .leading)
+                Text("大小").frame(width: 100, alignment: .trailing)
+                Color.clear.frame(width: 24, height: 1)
+            }
+            .font(.caption).foregroundStyle(theme.textSecondary)
+            .padding(.horizontal, OrbitSpace.s8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: OrbitSpace.s4) {
+                        ForEach(items) { item in
+                            row(item).id(item.id)
                         }
-                    )).labelsHidden().toggleStyle(.checkbox).disabled(readOnly)
-                        .help(CleanupImpact(item).note)
-                }
-            }.width(22)
-            TableColumn("项目") { item in
-                if let entry = identities[item.id] {
-                    HStack(spacing: 10) {
-                        OrbitRowBadge(icon: entry.symbol, color: entry.color)
-                        Text(entry.project).lineLimit(1).truncationMode(.middle)
-                    }.fontWeight(.medium).frame(minHeight: 39)
-                        .help(entry.stack + " · " + displayPath(item.path ?? item.title))
-                }
-            }.width(min: 108, ideal: 248)
-            TableColumn("目录") { item in
-                Text(identities[item.id]?.directory ?? item.title)
-                    .lineLimit(1).truncationMode(.middle).font(.callout).foregroundStyle(.secondary)
-                    .help(displayPath(item.path ?? item.title))
-            }.width(min: 95, ideal: 204)
-            TableColumn("大小") { item in
-                HStack(spacing: 6) {
-                    let impact = CleanupImpact(item)
-                    if !item.protected {
-                        Image(systemName: impact.needsNetwork ? "arrow.down.circle" : "arrow.triangle.2.circlepath")
-                            .font(.caption).foregroundStyle(impact.needsNetwork ? theme.attention : .secondary)
-                            .help(impact.note).accessibilityLabel(impact.rawValue)
                     }
-                    Text(formatBytes(item.bytes)).lineLimit(1).monospacedDigit().minimumScaleFactor(0.84)
-                }.frame(maxWidth: .infinity, alignment: .trailing)
-            }.width(100)
-            TableColumn("") { item in
-                Button { inspect(item.id) } label: {
-                    Image(systemName: "info.circle").font(.system(size: 14))
-                }.buttonStyle(.borderless).help("查看原因和路径").accessibilityLabel("查看项目详情")
-            }.width(24)
+                }
+                .onMoveCommand { direction in
+                    guard !items.isEmpty, direction == .up || direction == .down else { return }
+                    let current = items.firstIndex { $0.id == inspectedID } ?? -1
+                    let next = min(items.count - 1, max(0, current + (direction == .up ? -1 : 1)))
+                    inspectedID = items[next].id
+                    proxy.scrollTo(items[next].id)
+                }
+            }
         }
-        .tableStyle(.inset(alternatesRowBackgrounds: false))
         .onChange(of: items.map(\.id), initial: true) { _, ids in
             if !ids.contains(where: { $0 == inspectedID }) { inspectedID = nil }
+        }
+    }
+
+    private func row(_ item: PlanItem) -> some View {
+        let entry = identities[item.id]
+        let impact = CleanupImpact(item)
+        let active = inspectedID == item.id
+        return HStack(spacing: OrbitSpace.s8) {
+            if item.protected {
+                Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                    .frame(width: 24).accessibilityLabel("受保护").help(item.reason ?? "受保护")
+            } else {
+                Toggle("选择 " + (entry?.project ?? item.title), isOn: Binding(
+                    get: { selection.contains(item.id) },
+                    set: { checked in
+                        guard !readOnly, !item.protected else { return }
+                        if checked { selection.insert(item.id) } else { selection.remove(item.id) }
+                    }
+                )).labelsHidden().toggleStyle(.orbitCheck).disabled(readOnly).help(impact.note)
+            }
+            Button { inspectedID = item.id } label: {
+                HStack(spacing: OrbitSpace.s8) {
+                    HStack(spacing: OrbitSpace.s8) {
+                        if let entry { ArtifactArtwork(item: item, identity: entry, theme: theme) }
+                        Text(entry?.project ?? item.title).fontWeight(.medium)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Text(entry?.directory ?? item.title).font(.callout).foregroundStyle(theme.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: OrbitSpace.s4) {
+                        if !item.protected {
+                            Image(systemName: impact.needsNetwork ? "arrow.down.circle" : "arrow.triangle.2.circlepath")
+                                .font(.caption).foregroundStyle(impact.needsNetwork ? theme.attention : theme.textSecondary)
+                                .help(impact.note).accessibilityLabel(impact.rawValue)
+                        }
+                        Text(formatBytes(item.bytes)).monospacedDigit().minimumScaleFactor(0.84)
+                    }.frame(width: 100, alignment: .trailing)
+                }
+                .lineLimit(1).truncationMode(.middle).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(active ? .isSelected : [])
+            .help([entry?.stack, displayPath(item.path ?? item.title), impact.note].compactMap { $0 }.joined(separator: "\n"))
+            Button { inspect(item.id) } label: {
+                Image(systemName: "info.circle").frame(width: 24, height: 28)
+            }.buttonStyle(.borderless).help("查看原因和路径").accessibilityLabel("查看项目详情")
+        }
+        .padding(.horizontal, OrbitSpace.s8).padding(.vertical, OrbitSpace.s4)
+        .background(active ? theme.selectionWash : .clear, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl))
+        .overlay {
+            if active {
+                RoundedRectangle(cornerRadius: TalosTheme.radiusControl)
+                    .strokeBorder(theme.selectionFill, lineWidth: 1).allowsHitTesting(false)
+            }
         }
     }
 }

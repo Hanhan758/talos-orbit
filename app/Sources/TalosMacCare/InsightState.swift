@@ -160,9 +160,10 @@ extension AppState {
         guard let settings = growthPreferences, !isUpdatingHistory, !isExecutingMutation, insights.activeTab != .growth else { return }
         let options: [String: Any] = ["recording": recording ?? settings.recording, "keepDays": keepDays ?? settings.keepDays]
         let params: [String: Any] = clear ? ["confirmClear": true] : ["preferences": options]
+        historyAction = clear ? "正在清除容量历史…" : "正在保存记录设置…"
         isUpdatingHistory = true
         Task {
-            defer { isUpdatingHistory = false }
+            defer { isUpdatingHistory = false; historyAction = nil }
             do {
                 growthPreferences = try await engine.run(operation: clear ? "growth-clear" : "growth-save", payload: params)
                 insights.reports[.growth] = nil

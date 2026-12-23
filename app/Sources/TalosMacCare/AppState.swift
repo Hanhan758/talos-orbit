@@ -145,6 +145,7 @@ final class AppState: ObservableObject {
     @Published var gateStatus: GateStatus?
     @Published var bannerError: String?
     @Published var toastMessage: String?
+    @Published var noticeMessage: String?
 
     @Published var status: SystemStatusSnapshot?
     @Published private(set) var monitorSamples: [MonitorSample] = []
@@ -165,7 +166,9 @@ final class AppState: ObservableObject {
 
     @Published var cleanPlan: PlanPayload?
     @Published var selectedCleanIds: Set<String> = []
-    @Published var isScanningClean = false
+    @Published var isScanningClean = false {
+        didSet { if !isScanningClean { noticeMessage = nil } }
+    }
     // 单一状态所有者：aiAudit 从 AiEcosystemStore 派生，避免双状态源漂移。
     var aiAudit: AiAssetAuditReport? { aiEcosystem.report }
     @Published var isAuditingAi = false
@@ -173,6 +176,11 @@ final class AppState: ObservableObject {
     @Published private(set) var savingProtection = false
     @Published var growthPreferences: GrowthPreferences?
     @Published var isUpdatingHistory = false
+    @Published var historyAction: String?
+    var settingsActivity: String? {
+        if savingProtection { return "正在保存保护目录…" }
+        return isUpdatingHistory ? historyAction : nil
+    }
 
     var diskMode: DiskSubMode {
         if case .disk(let mode) = selectedPage { return mode }
@@ -215,17 +223,33 @@ final class AppState: ObservableObject {
     @Published var isLoadingPorts = false
     @Published var startupEntries: [StartupEntry] = []
     @Published var isLoadingStartup = false
-    @Published var updatesPlan: PlanPayload?
+    @Published var updatesPlan: PlanPayload? {
+        didSet {
+            updateReport = updatesPlan.map(UpdateReport.init)
+            selectedUpdateIds.removeAll()
+            mergeUpdatesIntoDevTools()
+        }
+    }
+    private(set) var updateReport: UpdateReport?
     @Published var selectedUpdateIds: Set<String> = []
     @Published var isScanningUpdates = false
 
-    private var confirmationTicket: UUID?
+    private var confirmationTicket: UUID? {
+        didSet { if confirmationTicket == nil { preparingAction = nil } }
+    }
+    @Published private(set) var preparingAction: String?
+    private(set) var pendingOperation: OperationKind = .other
     @Published var pendingConfirmPlan: PlanPayload?
     @Published var pendingConfirmIds: [String] = []
-    @Published var isExecutingMutation = false
-    @Published var activeMutationJobId: String?
-    @Published var activeProgress: ProgressEvent?
-    @Published var latestExecutionSummary: ExecutionSummary?
+    @Published private(set) var activity: MutationActivity?
+    var isExecutingMutation: Bool { activity != nil }
+    var activeMutationJobId: String? { activity?.jobID }
+    var activeProgress: ProgressEvent? { activity?.progress }
+    var isCleaningAI: Bool { activity?.operation == .aiClean }
+    private(set) var resultActivity: MutationActivity?
+    @Published var latestExecutionSummary: ExecutionSummary? {
+        didSet { if latestExecutionSummary == nil { resultActivity = nil } }
+    }
 
     private var didBootstrap = false
 
@@ -266,14 +290,16 @@ final class AppState: ObservableObject {
         pendingConfirmPlan == nil && latestExecutionSummary == nil && !savingProtection && !isExecutingMutation && gateStatus?.locked != true
     }
 
-    func presentConfirmation(_ plan: PlanPayload, selection: Set<String>? = nil) {
+    func presentConfirmation(_ plan: PlanPayload, selection: Set<String>? = nil, aiCleanup: Bool = false) {
         guard canPresentConfirmation else { return }
         confirmationTicket = nil
+        noticeMessage = nil
         let ids = plan.items.filter { !$0.protected && (selection?.contains($0.id) ?? true) }.map(\.id)
         guard !ids.isEmpty else {
             bannerError = "没有可操作的项目，请刷新列表后重新选择。"
             return
         }
+        pendingOperation = OperationKind(kind: plan.kind, effect: plan.effect, aiCleanup: aiCleanup)
         pendingConfirmIds = ids
         pendingConfirmPlan = plan
     }
@@ -283,6 +309,12 @@ final class AppState: ObservableObject {
         // 仅接受最后一次请求。切页或修改勾选后，即使恢复原选择也不重用旧回包。
         let ticket = UUID()
         confirmationTicket = ticket
+        preparingAction = switch op {
+        case "uninstall-plan": "正在核对卸载项目…"
+        case "disk-trash-plan": "正在核对所选文件…"
+        case "startup-plan": "正在核对启动项…"
+        default: "正在核对操作…"
+        }
         bannerError = nil
         Task {
             guard confirmationTicket == ticket else { return }
@@ -376,22 +408,22 @@ final class AppState: ObservableObject {
     func openSafeAiCleanupConfirm() {
         guard let plan = cleanPlan else {
             scanClean()
-            toastMessage = "正在刷新可清理缓存清单，请稍候片刻后再点「一键 AI 减负」。"
+            noticeMessage = "正在刷新缓存，请稍后再试。"
             return
         }
         let ids = AiCleanupPolicy.safeAiCleanIds(in: plan)
         guard !ids.isEmpty else {
-            toastMessage = "当前没有可一键清理的 AI 缓存，所有 AI 记忆与模型均已锁定保护。"
+            noticeMessage = "暂无可安全清理的 AI 缓存。"
             return
         }
-        presentConfirmation(plan, selection: ids)
+        presentConfirmation(plan, selection: ids, aiCleanup: true)
     }
 
     /// 按用户在 AI 生态管家中勾选的规则项发起清理确认（经由单一权威门禁）
     func openSelectedAiCleanupConfirm() {
         guard let plan = cleanPlan else {
             scanClean()
-            toastMessage = "正在刷新可清理缓存清单，请稍候片刻后再点「清理」。"
+            noticeMessage = "正在刷新缓存，请稍后再试。"
             return
         }
         let wantedRules = aiEcosystem.selectedRuleIds
@@ -400,25 +432,25 @@ final class AppState: ObservableObject {
             return item.id
         })
         guard !ids.isEmpty else {
-            toastMessage = "请先勾选至少一项可清理缓存，受保护的记忆与模型不会参与清理。"
+            noticeMessage = "请先勾选可清理的缓存。"
             return
         }
-        presentConfirmation(plan, selection: ids)
+        presentConfirmation(plan, selection: ids, aiCleanup: true)
     }
 
     /// 针对单个 AI 应用（或单条规则）发起安全清理确认，不绕过全局门禁
     func openAiAppCleanConfirm(appId: String, ruleId: String? = nil, tier: SafetyTier? = nil) {
         guard let plan = cleanPlan else {
             scanClean()
-            toastMessage = "正在准备清理计划，请稍候重试。"
+            noticeMessage = "正在准备清单，请稍后再试。"
             return
         }
         let ids = AiCleanupPolicy.matchingCleanIds(in: plan, appId: appId, ruleId: ruleId, tier: tier)
         guard !ids.isEmpty else {
-            toastMessage = "该项目当前无可清理的缓存文件，或已受保护锁定。"
+            noticeMessage = "暂无可清理缓存，或项目已受保护。"
             return
         }
-        presentConfirmation(plan, selection: ids)
+        presentConfirmation(plan, selection: ids, aiCleanup: true)
     }
     func loadUserSettings() {
         Task {
@@ -470,7 +502,7 @@ final class AppState: ObservableObject {
                 aiEcosystem.reset()
                 insights.invalidateCopies()
                 if insights.job != nil { stopInsight() }
-                toastMessage = "已更新自定义保护路径，正在重新扫描安全白名单。"
+                toastMessage = "已更新自定义保护路径。"
                 scanClean()
                 auditAiAssets()
             } catch {
@@ -564,43 +596,58 @@ final class AppState: ObservableObject {
         prepareConfirm("startup-plan", payload: ["labels": [entry.label], "enable": enable])
     }
     func stopDevProcess(pid: UInt32, stopToken: String) {
+        guard canPresentConfirmation else { return }
+        let jobID = "stop-\(UUID().uuidString)"
+        let name = devPorts.first { $0.pid == pid }?.processName ?? "PID \(pid)"
+        activity = MutationActivity(jobID: jobID, operation: .stopProcess, items: [], processName: name)
+        confirmationTicket = nil
+        noticeMessage = nil
         bannerError = nil
+        toastMessage = nil
         Task {
+            defer { activity = nil; refreshGateStatus() }
             do {
-                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", payload: ["pid": Int(pid), "stopToken": stopToken])
-                toastMessage = res.message
+                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", jobId: jobID,
+                    payload: ["pid": Int(pid), "stopToken": stopToken])
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 loadDevPorts()
+                reportProcessStop(res, expectedPID: pid)
             } catch { bannerError = error.localizedDescription }
         }
     }
+
+    func reportProcessStop(_ result: StopProcessResult, expectedPID: UInt32) {
+        if result.pid != expectedPID {
+            toastMessage = nil
+            bannerError = "进程已变化，请刷新后核对。"
+        } else if result.ok {
+            bannerError = nil
+            toastMessage = result.message
+        } else {
+            toastMessage = nil
+            bannerError = result.message
+        }
+    }
+
     func scanAppUpdates() {
         guard !isScanningUpdates else { return }
         updatesPlan = nil
-        selectedUpdateIds.removeAll()
-        mergeUpdatesIntoDevTools()
         fetch("updates-plan", flag: \.isScanningUpdates) { (p: PlanPayload) in
             self.updatesPlan = p
-            self.selectedUpdateIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
-            self.mergeUpdatesIntoDevTools()
         }
     }
     func openUpdatesConfirm() {
-        guard let p = updatesPlan else { return }
-        presentConfirmation(p, selection: selectedUpdateIds)
+        guard let p = updatesPlan, let report = updateReport else { return }
+        presentConfirmation(p, selection: selectedUpdateIds.intersection(report.selectable))
     }
+    func openIndividualUpdate(_ id: String) {
+        guard let p = updatesPlan, updateReport?.interactive.contains(id) == true else { return }
+        presentConfirmation(p, selection: [id])
+    }
+
     private func mergeUpdatesIntoDevTools() {
-        var map: [String: String] = [:]
-        for item in updatesPlan?.items ?? [] where item.id.hasPrefix("brew-formula-") {
-            let name = item.metadata?.token ?? String(item.id.dropFirst("brew-formula-".count))
-            if let ver = item.metadata?.targetVersion, !ver.isEmpty {
-                map[name] = ver
-            } else if let arrow = item.title.range(of: "→ ") {
-                map[name] = item.title[arrow.upperBound...].trimmingCharacters(in: CharacterSet(charactersIn: ") "))
-            }
-        }
         for i in devTools.indices {
-            let latest = devTools[i].brewFormula.flatMap { map[$0] }
+            let latest = updateReport?.latest(for: devTools[i])
             devTools[i].latestVersion = latest
             devTools[i].hasUpdate = latest != nil
         }
@@ -631,21 +678,33 @@ final class AppState: ObservableObject {
             bannerError = "计划已过期或已重新扫描，请重新核对后再执行。"
             return
         }
+        let taskKind = OperationKind(kind: kind, effect: plan.effect, aiCleanup: pendingOperation == .aiClean)
+        let selected = Set(ids)
+        let jobId = "exec-\(UUID().uuidString)"
+        activity = MutationActivity(jobID: jobId, operation: taskKind,
+                                    items: plan.items.filter { selected.contains($0.id) })
         pendingConfirmPlan = nil; pendingConfirmIds = []
-        let jobId = "exec-\(UUID().uuidString.prefix(8))"
-        isExecutingMutation = true; activeMutationJobId = jobId; activeProgress = nil; bannerError = nil
+        bannerError = nil; noticeMessage = nil; toastMessage = nil
         Task {
-            defer { isExecutingMutation = false; activeMutationJobId = nil; activeProgress = nil; refreshGateStatus() }
+            defer {
+                if activity?.jobID == jobId { activity = nil }
+                refreshGateStatus()
+            }
             do {
-                latestExecutionSummary = try await engine.run(
-                    operation: "execute", jobId: jobId, payload: ["planId": planId, "selectedIds": ids],
-                    onProgress: { [weak self] ev in Task { @MainActor in self?.activeProgress = ev } }
+                var request: [String: Any] = ["planId": planId, "selectedIds": ids]
+                if kind == "app-update" { request["confirmUpdates"] = true }
+                let summary: ExecutionSummary = try await engine.run(
+                    operation: "execute", jobId: jobId, payload: request,
+                    onProgress: { [weak self] ev in Task { @MainActor in self?.recordProgress(ev) } }
                 )
+                guard activity?.jobID == jobId else { return }
+                resultActivity = activity
+                latestExecutionSummary = summary
                 switch kind {
                 case "deduplicate":
                     insights.invalidateCopies()
                     if selectedPage == .insights && insights.tab == .copies { runInsight() }
-                case "clean": scanClean()
+                case "clean": scanClean(); auditAiAssets()
                 case "build-artifacts": scanBuildArtifacts()
                 case "disk-trash": selectedDiskPaths.removeAll(); scanDisk(path: diskPath)
                 case "uninstall": selectedAppPaths.removeAll(); loadInstalledApps()
@@ -654,8 +713,18 @@ final class AppState: ObservableObject {
                 case "startup-enable", "startup-disable": loadStartupItems()
                 default: break
                 }
+            } catch EngineClientError.cancelled {
+                noticeMessage = "操作已停止。"
             } catch { bannerError = error.localizedDescription }
         }
     }
-    func cancelActiveMutation() { if let j = activeMutationJobId { engine.cancelJob(id: j) } }
+    func recordProgress(_ event: ProgressEvent) {
+        guard activity?.jobID == event.jobId else { return }
+        activity?.accept(event)
+    }
+    func cancelActiveMutation() {
+        guard let active = activity, active.canCancel else { return }
+        activity?.requestCancellation()
+        engine.cancelJob(id: active.jobID)
+    }
 }

@@ -261,7 +261,7 @@ struct InteractiveBubbleMapView: View {
     private func bubble(_ item: PlacedBubble) -> some View {
         let node = item.node
         let selected = node.selected && !node.protected
-        let color = node.protected ? theme.borderStrong : node.color
+        let color = selected ? theme.selectionFill : node.protected ? theme.borderStrong : node.color
         let state = node.protected ? "受保护" : (selected ? "已选择" : "未选择")
         return Button {
             if !node.protected { onTap(node) }
@@ -365,20 +365,20 @@ struct DevToolLogoView: View {
         }
     }
 
-    private static func loadLogo(key: String) -> NSImage? {
+    static func loadLogo(key: String) -> NSImage? {
+        guard !key.isEmpty, key.count <= 64, key.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }) else { return nil }
         if let hit = cache[key] { return hit }
-        var candidates: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            candidates.append(res.appendingPathComponent("DevToolLogos/\(key).png"))
-        }
-        candidates.append(
-            URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                .appendingPathComponent("Resources/DevToolLogos/\(key).png")
-        )
-        for url in candidates {
-            if let img = NSImage(contentsOf: url) {
-                cache[key] = img
-                return img
+        let development = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Resources")
+        let roots = [Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" ? nil : development]
+        // Codex 的旧 PNG 留白过多，优先读取随应用分发的矢量原件。
+        for root in roots.compactMap({ $0 }) {
+            for ext in (key == "codex" ? ["svg", "png"] : ["png"]) {
+                let url = root.appendingPathComponent("DevToolLogos/\(key).\(ext)")
+                if let img = NSImage(contentsOf: url) {
+                    cache[key] = img
+                    return img
+                }
             }
         }
         return nil
