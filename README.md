@@ -4,13 +4,23 @@
 
 **macOS 14 及以上 · Apple Silicon · SwiftUI + Rust**
 
-[下载 v2.5.1（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.5.1/TALOS-Orbit-2.5.1-arm64.zip) · [SHA-256 校验文件](https://github.com/Hanhan758/talos-orbit/releases/download/v2.5.1/TALOS-Orbit-2.5.1-arm64.zip.sha256) · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.5.1) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
+[下载 v2.6.0（arm64 DMG）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.dmg)（[SHA-256](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.dmg.sha256)） · [下载 v2.6.0（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.zip)（[SHA-256](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.zip.sha256)） · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.6.0) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
 
-![Orbit 浅色概览，磁盘容量圆环、系统活动与存储体检入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/09-overview-light.png)
+![Orbit 浅色概览，磁盘容量圆环、系统活动与 AI 生态空间入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/09-overview-light.png)
 
-本页 19 张截图沿用 v2.4.1 SwiftUI 视图使用示例数据离屏渲染。部分原生控件和材质使用静态兼容样式，路径、项目及读数仅作演示。
+本页 20 张截图均由 v2.6.0 SwiftUI 界面使用合成示例数据离屏渲染（2240×1440 sRGB），未采集个人文件、本机路径或真实用量。部分原生控件和材质使用静态兼容样式，路径、项目及读数仅作演示。
 
-## v2.5.1 有什么变化
+## v2.6.0 有什么变化
+
+| 操作 | 新版行为 |
+| --- | --- |
+| 统一更新中心与一键更新 | 新增独立「更新中心」导航与 `orbit updates --json` / `updates-preflight --json`，按安装身份与发行来源统一核对独立桌面应用、macOS 系统更新、Homebrew Formula/Cask、npm 全局包及命令行开发工具；支持单项预检、断点或限定厂商备用源最多三次重试、安装包改名身份复核（Bundle ID、开发者团队、架构、版本与公证）、安装后签名与实际版本复核及自动复扫。 |
+| 权限隔离与安全升级边界 | 「一键更新」仅处理当前筛选或勾选范围内可批量安全执行的项目，将系统授权、原厂安装器、运行中需先退出的应用与辅助进程及来源未核实程序单列核对；系统级 npm 先在当前用户私有临时前缀试装并按普通用户权限复核入口与版本，管理员授权后校验软件包摘要并禁用安装脚本。 |
+| 全局界面重构与低噪交互 | 重构概览、更新中心、AI 生态管家、缓存清理、磁盘地图与存储体检等全套页面；采用自适应卡片减少长列表阅读负担，统一黑白低噪选中态与真实应用及开发工具图标，兼顾简写版本号展示与完整详情核对。 |
+| 操作进度与回归验证 | 新增按任务隔离的操作进度与状态提示，准确区分执行进度、主动取消与完成回执；补充更新报告与状态机回归测试（Rust 163 项 + Swift 53 项），同步随包依赖许可声明。 |
+| 双格式安装包与 Homebrew Cask | 同时提供 `TALOS-Orbit-2.6.0-arm64.dmg` 磁盘映像与 `TALOS-Orbit-2.6.0-arm64.zip` 压缩包（均附 `.sha256` 校验文件），同步更新 Homebrew Cask 配方至 `2.6.0`（`depends_on macos: :sonoma`）。 |
+
+> 历史版本 `v2.5.1` 主要变更（已包含于本版）：
 
 | 操作 | 新版行为 |
 | --- | --- |
@@ -50,22 +60,22 @@
 
 从概览底部或侧栏打开「存储体检 → 增长趋势」。首次检查建立基准，应用运行时默认每天记录一次常用目录。选择 1 天、7 天或 30 天对比变化。只有一天数据时，页面用圆环显示当天构成。
 
-![增长趋势展示选定范围的总量、采样曲线和每个目录的变化](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/11-growth.png)
+![增长趋势展示选定范围的总量、采样曲线和每个目录的变化](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/11-growth.png)
 
 在「设置 → 保护与操作记录 → 容量历史」中可以暂停记录、清除容量采样或选择保留 7、30、91 个自然日。暂停后仍可手动查看本次统计。清除历史不会移除原文件或会话。自选目录的项目名会用本机密钥生成代号后再保存。
 
 <details>
 <summary>查看容量历史与保护设置</summary>
 
-![设置中的容量历史开关、保留天数、清除历史与保护目录](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/19-settings.png)
+![设置中的容量历史开关、保留天数、清除历史与保护目录](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/19-settings.png)
 
 </details>
 
 ### AI 会话里，图片和音频占多少？
 
-「AI 资产」按类别展示总体占用，点圆环或图例筛选。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
+「AI 生态管家」按类别展示应用总占用、可清理缓存与受保护资产，支持按类型筛选或核对清理。打开「存储体检 → AI 深查」后，点「开始检查」才会分析近期会话与编辑器快照。
 
-![AI 深查用圆环展示图片、音频和其他数据的占比，重复媒体单独显示](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/12-ai-depth.png)
+![AI 深查用圆环展示图片、音频和其他数据的占比，重复媒体单独显示](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/12-ai-depth.png)
 
 左侧圆环以本次分析的日志文本为分母。右侧小环以其中的媒体为分母，计算同一文件内重复编码的比例。重复内容已经计入会话容量，**不能当作可释放空间**。
 
@@ -77,13 +87,13 @@
 
 「构建产物」按 Rust、Node.js、Python、Swift 等类别展示分布。点「可清理」查看能加入清单的项目，点锁或信息按钮查看保留原因。近期活跃项目和 Git 工作树不默认勾选。包含已识别源码、数据库或交付文件的目录会整体保留。
 
-![构建产物按技术栈分组，区分受保护与可清理容量，列出项目和目录](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/04-build-artifacts.png)
+![构建产物按技术栈分组，区分受保护与可清理容量，列出项目和目录](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/04-build-artifacts.png)
 
 ### 如何保留两份文件并共享存储？
 
 在「重复文件」选择目录和大小下限。Orbit 先比对大小，再以 SHA-256 核对内容。左侧是保留来源，右侧是副本。展开一行可检查完整路径。所有副本默认不选中，下图展示手动选择后的状态。
 
-![APFS 重复文件核对，展示来源、副本和可优化空间](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/13-duplicates.png)
+![APFS 重复文件核对，展示来源、副本和可优化空间](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/13-duplicates.png)
 
 确认后，符合条件的同卷文件通过 APFS 克隆共享数据块，保留两个独立路径。后续写入会重新占用空间。请先停止正在编辑或同步这些文件的任务，重要资料另做备份。如果回执提示部分完成，请先核对两个版本再继续。
 
@@ -98,11 +108,11 @@
 <details>
 <summary>查看项目状态、库与备份、保护中心</summary>
 
-![本地项目和工作树按需留意、待复核及保留分类](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/14-projects.png)
+![本地项目和工作树按需留意、待复核及保留分类](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/14-projects.png)
 
-![库与备份核对清单及伴随文件，标记需要留意的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/15-backups.png)
+![库与备份核对清单及伴随文件，标记需要留意的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/15-backups.png)
 
-![保护中心展示内置类别和自定义保护范围](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/16-protection.png)
+![保护中心展示内置类别和自定义保护范围](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/16-protection.png)
 
 </details>
 
@@ -114,44 +124,46 @@
 
 在「系统监测 → 网络」点按或拖动曲线，回看同一时刻的下载和上传速率。蓝色实线表示下载，青色虚线表示上传。最近 40 次采样保留在内存中，点列表按钮可查看数值。
 
-![网络监测的下载和上传双曲线与环形时间刻度](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/17-network.png)
+![网络监测的下载和上传双曲线与环形时间刻度](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/17-network.png)
 
 <details>
-<summary>展开查看深色概览、AI 资产、端口、监测和应用管理等页面</summary>
+<summary>展开查看深色概览、更新中心、AI 生态管家、端口、监测和应用管理等页面</summary>
 
 #### 深色概览
 
-![深色概览与立体磁盘圆环](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/01-cockpit.png)
+![深色概览与立体磁盘圆环](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/01-cockpit.png)
 
-#### AI 资产
+#### AI 生态管家
 
-![模型、配置、会话和缓存的分类占用](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/10-ai-assets.png)
+![AI 生态管家按类别展示应用占用、可清理缓存与受保护资产](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/10-ai-assets.png)
 
 #### 端口管理
 
 同一进程监听的多个地址和端口会合并显示。停止该进程会影响全部相关连接，请先保存工作。如果确认期间进程发生变化，刷新后再核对。
 
-![端口管理按进程合并监听地址](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/18-ports.png)
+![端口管理按进程合并监听地址](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/18-ports.png)
 
 #### CPU 与内存
 
-![按时间刻度回看 CPU 峰值与高占用进程](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/07-monitor.png)
+![按时间刻度回看 CPU 峰值与高占用进程](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/07-monitor.png)
 
 #### 磁盘地图
 
-![磁盘地图显示独占和共享空间](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/03-disk-sunburst.png)
+![磁盘地图显示独占和共享空间](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/03-disk-sunburst.png)
 
 #### 缓存清理
 
-点选一行即可查看影响。选择「核对所选」并再次确认后，文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
+点选卡片即可勾选或查看影响。选择「核对清理」并再次确认后，所选文件才会移入废纸篓。文件仍在废纸篓时，可用空间可能不会立即增加。
 
-![缓存检查器标出需要重新下载的项目](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/08-clean-review.png)
+![缓存清理卡片标出重建方式与受保护项](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/08-clean-review.png)
 
-![同一份缓存清单的气泡视图](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/02-clean-bubbles.png)
+![同一份缓存清单的气泡视图](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/02-clean-bubbles.png)
 
-#### 应用管理与开发工具
+#### 更新中心、应用管理与开发工具
 
-**检查更新（源码构建）**　从侧栏打开「更新中心」或运行 `orbit updates --json`。检查会调用系统软件更新服务，允许 Homebrew 重新验证签名目录，并从支持的厂商、App Store 公开目录和包索引查询版本。首次打开可能需要等待网络响应。检查不下载应用安装包，也不会执行升级。
+**统一更新中心**　从侧栏打开「更新中心」或运行 `orbit updates --json`。检查会调用系统软件更新服务，允许 Homebrew 重新验证签名目录，并从支持的厂商、App Store 公开目录和包索引查询版本。首次打开可能需要等待网络响应。检查不下载应用安装包，也不会执行升级。
+
+![更新中心汇总可一键更新项、需单独确认项与运行中待退出应用](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/20-updates.png)
 
 - 同一应用按安装身份合并，优先采用实际应用版本和对应的发行通道。Homebrew 公式使用活动安装版本。macOS 同分支补丁和跨版本升级只占一项。
 - 「一键更新」先显示当前筛选范围内可处理的项目。如已勾选，则仅核对所选项目。再次确认后才会执行。系统授权、原厂安装器、需先退出的应用和无法核实安装来源的程序均不参与批量执行。
@@ -166,9 +178,9 @@
 - 对由宿主维护的快捷方式和本地安装，优先核对宿主、安装收据和本地版本声明。工程版本相同不保证程序内容完全一致，网页应用的启动器版本也不代表网页版本。
 - 网络请求使用固定厂商域名。按需查询公开包名、发行版本或公开构建号，不上传全机清单、个人文件、登录凭据和私有项目路径。检查覆盖应用目录、受支持的独立程序和全局工具环境，不遍历每个项目的虚拟环境。
 
-![应用图标视图、运行和保护标识](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/05-apps-grid.png)
+![应用图标视图、运行和保护标识](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/05-apps-grid.png)
 
-![开发工具的安装来源与更新状态](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.4.1/docs/screenshots/06-dev-tools.png)
+![开发工具的安装来源与更新状态](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/06-dev-tools.png)
 
 </details>
 
@@ -176,17 +188,24 @@
 
 ### 下载应用
 
-1. 从 [GitHub Release](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.5.1) 下载 `TALOS-Orbit-2.5.1-arm64.zip`。
-2. 在下载目录运行下方命令，将输出与[发行页](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.5.1)上的 SHA-256 对照。若不一致，请勿打开。
-3. 升级前先在菜单栏退出 Orbit。解压 ZIP，将 `TALOS Orbit.app` 拖到“应用程序”文件夹。
+1. 从 [GitHub Release](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.6.0) 下载磁盘映像 `TALOS-Orbit-2.6.0-arm64.dmg` 或压缩包 `TALOS-Orbit-2.6.0-arm64.zip`（建议同时下载对应的 `.sha256` 校验文件）。
+2. 在下载目录运行下方命令，将输出与[发行页](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.6.0)上的 SHA-256 对照。若不一致，请勿打开。
+3. 升级前先在菜单栏退出 Orbit。双击挂载 DMG（或解压 ZIP），将 `TALOS Orbit.app` 拖到“应用程序”文件夹。
 
 ```sh
-shasum -a 256 TALOS-Orbit-2.5.1-arm64.zip
-# 如已同时下载同名 .sha256 文件，也可以直接核验
-shasum -a 256 -c TALOS-Orbit-2.5.1-arm64.zip.sha256
+# 核验 DMG 磁盘映像
+shasum -a 256 TALOS-Orbit-2.6.0-arm64.dmg
+shasum -a 256 -c TALOS-Orbit-2.6.0-arm64.dmg.sha256
+
+# 核验 ZIP 压缩包
+shasum -a 256 TALOS-Orbit-2.6.0-arm64.zip
+shasum -a 256 -c TALOS-Orbit-2.6.0-arm64.zip.sha256
 ```
 
-已发布的 `TALOS-Orbit-2.5.1-arm64.zip` SHA-256 为 `55b0880a9d159a01bd545c33c2e8d5172b383b497c477d0f49d19587070376a9`，与 Homebrew 配方一致。
+已发布的 `v2.6.0` 安装包 SHA-256 摘要：
+
+- `TALOS-Orbit-2.6.0-arm64.dmg`：`2907b914f19fb94048f414ce632ce15af11e4aa32584350b5494fc0470b095de`
+- `TALOS-Orbit-2.6.0-arm64.zip`：`142f9751c187958a7af5d2700b0dd96c2ad1e6cf043370a1c6156c69af3a4868`（与 Homebrew Cask 配方一致）
 
 本版主程序与引擎使用本地 ad-hoc 签名，已启用 Hardened Runtime。未使用 Developer ID，未经过 Apple 公证。macOS 可能阻止首次启动。如果系统无法验证来源，请核对下载地址和摘要，或按下方说明从源码构建。
 

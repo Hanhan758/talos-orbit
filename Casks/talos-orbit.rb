@@ -1,9 +1,8 @@
 cask "talos-orbit" do
-  version "2.5.1"
-  sha256 "55b0880a9d159a01bd545c33c2e8d5172b383b497c477d0f49d19587070376a9"
+  version "2.6.0"
+  sha256 "142f9751c187958a7af5d2700b0dd96c2ad1e6cf043370a1c6156c69af3a4868"
 
-  url "https://github.com/Hanhan758/talos-orbit/releases/download/v#{version}/TALOS-Orbit-#{version}-arm64.zip",
-      verified: "github.com/Hanhan758/talos-orbit/"
+  url "https://github.com/Hanhan758/talos-orbit/releases/download/v#{version}/TALOS-Orbit-#{version}-arm64.zip"
   name "TALOS Orbit"
   desc "AI-era native macOS manager for Apple Silicon and Agent developers"
   homepage "https://github.com/Hanhan758/talos-orbit"
@@ -13,7 +12,7 @@ cask "talos-orbit" do
     strategy :github_latest
   end
 
-  depends_on macos: ">= :sonoma"
+  depends_on macos: :sonoma
   depends_on arch: :arm64
 
   app "TALOS Orbit.app"

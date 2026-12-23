@@ -1,4 +1,4 @@
-TALOS Orbit 2.5.1 — Rust component notices
+TALOS Orbit 2.6.0 — Rust component notices
 
 The following notices apply to the third-party Rust crates listed below.
 They are independent of the license applying to TALOS Orbit's own code.

@@ -16,7 +16,7 @@ brew tap Hanhan758/talos-orbit https://github.com/Hanhan758/talos-orbit
 brew install --cask talos-orbit
 ```
 
-Or download the latest signed ZIP + SHA-256 checksum from:
+Or download the latest signed DMG or ZIP + SHA-256 checksum from:
 https://github.com/Hanhan758/talos-orbit/releases/latest
 
 ## Connect Read-Only MCP Server (`orbit mcp`)
