@@ -4,11 +4,11 @@
 //! 永不暴露任何删除、修改、停止进程或写配置工具，也不生成可执行 `planId`、`stopToken` 或私钥；
 //! 所有正式清理必须回到 TALOS Orbit 图形界面由用户二次确认。
 
-use crate::{read_bounded_line, BoundedLine, MAX_REQUEST_LINE_BYTES};
-use serde_json::{json, Value};
+use crate::{BoundedLine, MAX_REQUEST_LINE_BYTES, read_bounded_line};
+use serde_json::{Value, json};
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -20,7 +20,11 @@ pub fn run_stdio_server(cancel: &Arc<AtomicBool>) {
         let line = match read_bounded_line(&mut reader, MAX_REQUEST_LINE_BYTES) {
             BoundedLine::Eof => break,
             BoundedLine::TooLong => {
-                let err = jsonrpc_error(Value::Null, -32600, "Invalid Request: line exceeds size limit");
+                let err = jsonrpc_error(
+                    Value::Null,
+                    -32600,
+                    "Invalid Request: line exceeds size limit",
+                );
                 if writeln!(stdout, "{err}").is_err() || stdout.flush().is_err() {
                     break;
                 }
@@ -82,7 +86,11 @@ pub fn handle_request(req: &Value, cancel: &Arc<AtomicBool>) -> Option<Value> {
             "Invalid Request: jsonrpc must be \"2.0\"",
         ));
     }
-    let Some(method) = obj.get("method").and_then(Value::as_str).filter(|m| !m.is_empty()) else {
+    let Some(method) = obj
+        .get("method")
+        .and_then(Value::as_str)
+        .filter(|m| !m.is_empty())
+    else {
         return Some(jsonrpc_error(
             id.unwrap_or(Value::Null),
             -32600,
@@ -114,8 +122,16 @@ pub fn handle_request(req: &Value, cancel: &Arc<AtomicBool>) -> Option<Value> {
             let Some(params) = obj.get("params").and_then(Value::as_object) else {
                 return Some(jsonrpc_error(id, -32602, "Invalid params: expected object"));
             };
-            let Some(tool_name) = params.get("name").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-                return Some(jsonrpc_error(id, -32602, "Invalid params: missing tool name"));
+            let Some(tool_name) = params
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            else {
+                return Some(jsonrpc_error(
+                    id,
+                    -32602,
+                    "Invalid params: missing tool name",
+                ));
             };
             if let Some(args) = params.get("arguments")
                 && !args.as_object().is_some_and(|m| m.is_empty())
@@ -128,7 +144,11 @@ pub fn handle_request(req: &Value, cancel: &Arc<AtomicBool>) -> Option<Value> {
             }
             Some(call_readonly_tool(id, tool_name, cancel))
         }
-        _ => Some(jsonrpc_error(id, -32601, &format!("Method not found: {method}"))),
+        _ => Some(jsonrpc_error(
+            id,
+            -32601,
+            &format!("Method not found: {method}"),
+        )),
     }
 }
 
@@ -177,7 +197,7 @@ fn tool_definitions() -> Value {
         },
         {
             "name": "orbit_ports",
-            "description": "零落盘只读探测本机监听中的开发服务、AI Agent 与 MCP 端口及所属进程摘要（不签发停止凭证）。",
+            "description": "零落盘只读探测本机监听中的开发服务、AI Agent 与 MCP 端口及所属进程摘要（含父进程宿主链与孤儿节点归因，不签发停止凭证）。",
             "inputSchema": empty_schema,
             "annotations": ro
         },
@@ -208,7 +228,9 @@ fn call_readonly_tool(id: Value, tool_name: &str, cancel: &Arc<AtomicBool>) -> V
             return jsonrpc_error(
                 id,
                 -32602,
-                &format!("Unknown or disallowed tool '{tool_name}'. TALOS Orbit MCP is strictly read-only."),
+                &format!(
+                    "Unknown or disallowed tool '{tool_name}'. TALOS Orbit MCP is strictly read-only."
+                ),
             );
         }
     };
@@ -248,17 +270,27 @@ mod tests {
     #[test]
     fn mcp_initialize_and_tools_list_are_strictly_readonly() {
         let cancel = Arc::new(AtomicBool::new(false));
-        let init = handle_request(&json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}), &cancel).unwrap();
+        let init = handle_request(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "talos-orbit");
 
-        let list = handle_request(&json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}), &cancel).unwrap();
+        let list = handle_request(
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+            &cancel,
+        )
+        .unwrap();
         let tools = list["result"]["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 7);
         for t in tools {
             assert_eq!(t["annotations"]["readOnlyHint"], true);
             assert_eq!(t["annotations"]["destructiveHint"], false);
             let name = t["name"].as_str().unwrap();
-            assert!(!name.contains("delete") && !name.contains("execute") && !name.contains("stop"));
+            assert!(
+                !name.contains("delete") && !name.contains("execute") && !name.contains("stop")
+            );
             if name == "orbit_tools" {
                 assert_eq!(t["annotations"]["openWorldHint"], true);
                 assert!(t["description"].as_str().unwrap().contains("--version"));
@@ -266,7 +298,12 @@ mod tests {
                 assert_eq!(t["annotations"]["openWorldHint"], false);
             }
             if name == "orbit_ai_depth" {
-                assert!(t["description"].as_str().unwrap().contains("不导出对话正文"));
+                assert!(
+                    t["description"]
+                        .as_str()
+                        .unwrap()
+                        .contains("不导出对话正文")
+                );
                 assert!(!t["description"].as_str().unwrap().contains("不读取"));
             }
         }
@@ -275,7 +312,13 @@ mod tests {
     #[test]
     fn mcp_rejects_unknown_mutating_invalid_version_extra_args_and_batch() {
         let cancel = Arc::new(AtomicBool::new(false));
-        assert!(handle_request(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}), &cancel).is_none());
+        assert!(
+            handle_request(
+                &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                &cancel
+            )
+            .is_none()
+        );
 
         let denied = handle_request(
             &json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "execute"}}),
@@ -298,11 +341,19 @@ mod tests {
         .unwrap();
         assert_eq!(bad_ver["error"]["code"], -32600);
 
-        let batch = handle_request(&json!([{"jsonrpc": "2.0", "id": 6, "method": "ping"}]), &cancel).unwrap();
+        let batch = handle_request(
+            &json!([{"jsonrpc": "2.0", "id": 6, "method": "ping"}]),
+            &cancel,
+        )
+        .unwrap();
         assert_eq!(batch["error"]["code"], -32600);
 
         for bad_id in [json!(true), json!([1]), json!({"a": 1})] {
-            let r = handle_request(&json!({"jsonrpc": "2.0", "id": bad_id, "method": "ping"}), &cancel).unwrap();
+            let r = handle_request(
+                &json!({"jsonrpc": "2.0", "id": bad_id, "method": "ping"}),
+                &cancel,
+            )
+            .unwrap();
             assert_eq!(r["error"]["code"], -32600);
             assert_eq!(r["id"], Value::Null);
         }
@@ -311,7 +362,10 @@ mod tests {
     #[test]
     fn bounded_line_distinguishes_invalid_utf8_from_too_long() {
         let mut cursor = Cursor::new(b"\xff\xfe\nok\n");
-        assert!(matches!(read_bounded_line(&mut cursor, 16), BoundedLine::InvalidUtf8));
+        assert!(matches!(
+            read_bounded_line(&mut cursor, 16),
+            BoundedLine::InvalidUtf8
+        ));
         match read_bounded_line(&mut cursor, 16) {
             BoundedLine::Line(s) => assert_eq!(s, "ok"),
             _ => panic!("expected next line after invalid utf-8 line"),
@@ -321,11 +375,17 @@ mod tests {
     #[test]
     fn bounded_line_rejects_oversized_input_and_resumes_next_line() {
         let mut cursor = Cursor::new(b"abcdefghij\nok\n");
-        assert!(matches!(read_bounded_line(&mut cursor, 5), BoundedLine::TooLong));
+        assert!(matches!(
+            read_bounded_line(&mut cursor, 5),
+            BoundedLine::TooLong
+        ));
         match read_bounded_line(&mut cursor, 5) {
             BoundedLine::Line(s) => assert_eq!(s, "ok"),
             _ => panic!("expected next line after draining oversized line"),
         }
-        assert!(matches!(read_bounded_line(&mut cursor, 5), BoundedLine::Eof));
+        assert!(matches!(
+            read_bounded_line(&mut cursor, 5),
+            BoundedLine::Eof
+        ));
     }
 }

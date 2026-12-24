@@ -325,7 +325,11 @@ pub fn scan_duplicates(
             .to_string_lossy()
             .into_owned();
         result.push(PlanItem {
-            id: format!("duplicate-staging-{}-{}", staging_meta.dev(), staging_meta.ino()),
+            id: format!(
+                "duplicate-staging-{}-{}",
+                staging_meta.dev(),
+                staging_meta.ino()
+            ),
             title,
             category: "遗留暂存文件".into(),
             group: None,
@@ -556,11 +560,7 @@ mod platform {
     fn full_sync(file: &File) -> io::Result<()> {
         // APFS 上 fsync/sync_all 不保证落盘到物理介质，优先调用 F_FULLFSYNC，失败时回退 sync_all。
         let rc = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_FULLFSYNC) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            file.sync_all()
-        }
+        if rc == 0 { Ok(()) } else { file.sync_all() }
     }
 
     fn info(f: &File) -> io::Result<libc::stat> {
@@ -1189,7 +1189,9 @@ mod tests {
     #[test]
     fn scan_reports_leftover_staging_files_without_deleting_them() {
         let td = tempfile::tempdir().unwrap();
-        let staging = td.path().join(".orbit-share-00000000000000000000000000000001");
+        let staging = td
+            .path()
+            .join(".orbit-share-00000000000000000000000000000001");
         fs::write(&staging, b"leftover").unwrap();
         let plan = scan(&td);
         assert_eq!(plan.len(), 1);

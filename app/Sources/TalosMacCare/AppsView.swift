@@ -8,6 +8,7 @@ struct AppsView: View {
         let name: String
         let endpoints: [String]
         let stopToken: String
+        let childCount: Int
 
         // 停止操作针对整个进程，核对范围必须覆盖搜索结果外的监听项。
         init?(pid: UInt32, entries: [DevPortEntry]) {
@@ -17,6 +18,15 @@ struct AppsView: View {
             name = group.first.processName
             stopToken = token
             endpoints = group.endpoints
+            childCount = group.childCount
+        }
+
+        func matchesIdentity(of other: Self?) -> Bool {
+            guard let other else { return false }
+            return pid == other.pid
+                && name == other.name
+                && endpoints == other.endpoints
+                && stopToken == other.stopToken
         }
     }
 
@@ -91,18 +101,35 @@ struct AppsView: View {
             set: { if !$0 { pendingStop = nil } }
         ), presenting: pendingStop) { request in
             Button("取消", role: .cancel) {}
-            Button("停止进程", role: .destructive) {
-                guard !readOnly, !state.isLoadingPorts,
-                      StopRequest(pid: request.pid, entries: state.devPorts) == request else {
-                    state.bannerError = "进程、监听端口或管理权限已变化，请刷新后重新核对。"
-                    return
+            if request.childCount > 0 {
+                Button("仅停止主进程") {
+                    confirmAndStop(request, includeChildren: false)
                 }
-                state.stopDevProcess(pid: request.pid, stopToken: request.stopToken)
+                Button("停止主进程及从属子进程（\(request.childCount) 个）", role: .destructive) {
+                    confirmAndStop(request, includeChildren: true)
+                }
+            } else {
+                Button("停止进程", role: .destructive) {
+                    confirmAndStop(request, includeChildren: false)
+                }
             }
         } message: { request in
             let ports = request.endpoints.joined(separator: "、")
-            Text("将向 \(request.name)（PID \(String(request.pid))）发送 SIGTERM。\n\n该进程当前监听 \(ports)。进程退出会中断所有连接，未保存的工作可能丢失。")
+            if request.childCount > 0 {
+                Text("将向 \(request.name)（PID \(String(request.pid))）发送 SIGTERM。\n\n该进程下挂有 \(request.childCount) 个当前用户的从属子进程，可选择仅停止主进程，或按父子拓扑自底向上一并停止从属子进程。\n\n当前监听 \(ports)。进程退出会中断所有连接，未保存的工作可能丢失。")
+            } else {
+                Text("将向 \(request.name)（PID \(String(request.pid))）发送 SIGTERM。\n\n该进程当前监听 \(ports)。进程退出会中断所有连接，未保存的工作可能丢失。")
+            }
         }
+    }
+
+    private func confirmAndStop(_ request: StopRequest, includeChildren: Bool) {
+        guard !readOnly, !state.isLoadingPorts,
+              request.matchesIdentity(of: StopRequest(pid: request.pid, entries: state.devPorts)) else {
+            state.bannerError = "进程、监听端口或管理权限已变化，请刷新后重新核对。"
+            return
+        }
+        state.stopDevProcess(pid: request.pid, stopToken: request.stopToken, includeChildren: includeChildren)
     }
 
     private var isLoading: Bool {
@@ -147,8 +174,8 @@ struct AppsView: View {
                 Label("\(state.devPorts.count) 个监听项", systemImage: "network")
                     .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary)
                 Spacer()
-                TextField("搜索端口、进程或 PID", text: $portSearch)
-                    .textFieldStyle(.roundedBorder).frame(width: 204)
+                TextField("搜索端口、进程、宿主或孤儿", text: $portSearch)
+                    .textFieldStyle(.roundedBorder).frame(width: 220)
             } else if state.appsSubTab == .updates {
                 if let report = state.updateReport {
                     Text("\(report.availableCount) 项可更新").font(.title3.weight(.semibold)).monospacedDigit()
@@ -454,7 +481,18 @@ struct AppsView: View {
                             OrbitRowBadge(icon: process.status.icon, color: process.status.tint)
                         }
                         VStack(alignment: .leading, spacing: OrbitSpace.s4) {
-                            Text(item.processName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                            HStack(spacing: OrbitSpace.s8) {
+                                Text(item.processName).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                                if process.isOrphan {
+                                    Label("孤儿节点", systemImage: "exclamationmark.triangle")
+                                        .font(.system(size: TalosTheme.typeLabelSm, weight: .medium))
+                                        .foregroundStyle(t.attention)
+                                        .padding(.horizontal, OrbitSpace.s8)
+                                        .padding(.vertical, 2)
+                                        .background(t.attentionSurface, in: Capsule())
+                                        .fixedSize()
+                                }
+                            }
                             Text("PID \(String(item.pid)) · \(formatBytes(item.memoryBytes))")
                                 .font(caption.monospacedDigit()).foregroundStyle(t.textSecondary)
                         }
@@ -479,6 +517,26 @@ struct AppsView: View {
                             Image(systemName: "lock.fill").font(caption).foregroundStyle(t.textSecondary)
                                 .accessibilityLabel("已保护").help(item.reason)
                         }
+                    }
+                    if process.attributionSummary != nil || process.childCount > 0 {
+                        VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+                            if let attribution = process.attributionSummary {
+                                Label(attribution, systemImage: process.isOrphan ? "exclamationmark.triangle" : "arrow.turn.down.right")
+                                    .font(caption)
+                                    .foregroundStyle(process.isOrphan ? t.attention : t.textSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                            }
+                            if process.childCount > 0 {
+                                Label("从属子进程 \(process.childCount)", systemImage: "square.stack.3d.down.right")
+                                    .font(caption.monospacedDigit())
+                                    .foregroundStyle(t.textSecondary)
+                            }
+                        }
+                        .padding(.horizontal, OrbitSpace.s8)
+                        .padding(.vertical, OrbitSpace.s4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(t.sunken, in: RoundedRectangle(cornerRadius: OrbitSpace.s8, style: .continuous))
                     }
                     ForEach(process.listeners) { listener in
                         HStack(spacing: OrbitSpace.s8) {

@@ -154,9 +154,8 @@ fn running(app: &Path, id: &str, paths: &HashSet<String>) -> bool {
             || p.ancestors().any(|dir| {
                 dir.extension().and_then(|s| s.to_str()) == Some("app")
                     && (dir.file_name() == app.file_name()
-                        || read_identifier(dir).is_some_and(|b| {
-                            b == id_lower || b.starts_with(&child_prefix)
-                        }))
+                        || read_identifier(dir)
+                            .is_some_and(|b| b == id_lower || b.starts_with(&child_prefix)))
             })
     })
 }

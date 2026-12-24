@@ -103,6 +103,48 @@ enum OrbitAppearance: String, CaseIterable, Identifiable {
     }
 }
 
+enum OrbitPermissionBoundary {
+    /// 被动权限状态检测绝不触碰受 TCC 弹窗保护的用户个人目录。
+    static let neverPassivelyProbedUserFolders = ["Documents", "Desktop", "Downloads"]
+
+    /// 通过受 TCC 完全磁盘访问保护的 `~/Library/Safari`（回退 `~/Library/Mail`）执行无弹窗被动可读性检测。
+    static func detectFullDiskAccess(homeDirectory: String = NSHomeDirectory()) -> Bool {
+        let fm = FileManager.default
+        let candidates = [
+            homeDirectory + "/Library/Safari",
+            homeDirectory + "/Library/Mail",
+        ]
+        for path in candidates {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+                continue
+            }
+            return (try? fm.contentsOfDirectory(atPath: path)) != nil
+        }
+        return false
+    }
+
+    static func locatePrivacyWhitepaperURL(
+        bundle: Bundle = .main,
+        workingDirectory: String = FileManager.default.currentDirectoryPath
+    ) -> URL? {
+        let fm = FileManager.default
+        if let bundled = bundle.url(forResource: "PRIVACY", withExtension: "md"),
+           fm.isReadableFile(atPath: bundled.path) {
+            return bundled
+        }
+        var dir = URL(fileURLWithPath: workingDirectory)
+        for _ in 0..<4 {
+            let candidate = dir.appendingPathComponent("PRIVACY.md")
+            if fm.isReadableFile(atPath: candidate.path) {
+                return candidate
+            }
+            dir.deleteLastPathComponent()
+        }
+        return nil
+    }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     let engine = EngineClient()
@@ -131,7 +173,32 @@ final class AppState: ObservableObject {
     @Published var useTalosBallMenuBarIcon: Bool = UserDefaults.standard.object(forKey: "orbit.useTalosBallMenuBarIcon") as? Bool ?? true {
         didSet { UserDefaults.standard.set(useTalosBallMenuBarIcon, forKey: "orbit.useTalosBallMenuBarIcon") }
     }
+    @Published var haloPulseEnabled: Bool = UserDefaults.standard.object(forKey: "orbit.haloPulseEnabled") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(haloPulseEnabled, forKey: "orbit.haloPulseEnabled") }
+    }
+    var haloPulseSocketOverride: String?
+    private var haloPulseDeduplicator = HaloPulseDeduplicator()
+    @Published private(set) var hasFullDiskAccess: Bool = OrbitPermissionBoundary.detectFullDiskAccess()
     var theme: TalosTheme { TalosTheme.load(isDark: isDarkMode) }
+
+    func refreshPermissionStatus() {
+        hasFullDiskAccess = OrbitPermissionBoundary.detectFullDiskAccess()
+    }
+
+    func openSystemPrivacyPane(_ anchor: String) {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(anchor)") else {
+            return
+        }
+        if !NSWorkspace.shared.open(url) {
+            bannerError = "未能直接打开系统设置，请前往「系统设置 → 隐私与安全性」查看。"
+        }
+    }
+
+    @discardableResult
+    func emitHaloPulse(mood: String, text: String) -> Bool {
+        guard haloPulseEnabled else { return false }
+        return HaloPulseBroadcaster.send(mood: mood, text: text, socketPath: haloPulseSocketOverride)
+    }
 
     func applyAppIcon() {
         // 默认主题使用包内 ICNS，让 Dock 和 Finder 采用相同的系统外观。
@@ -379,8 +446,16 @@ final class AppState: ObservableObject {
         cleanPlan = nil
         selectedCleanIds.removeAll()
         fetch("clean-plan", flag: \.isScanningClean) { (p: PlanPayload) in
-            self.cleanPlan = p
-            self.selectedCleanIds = Set(p.items.filter { $0.selectedByDefault && !$0.protected }.map(\.id))
+            self.applyCleanPlanResult(p)
+        }
+    }
+    func applyCleanPlanResult(_ p: PlanPayload) {
+        cleanPlan = p
+        let defaultSafe = p.items.filter { $0.selectedByDefault && !$0.protected }
+        selectedCleanIds = Set(defaultSafe.map(\.id))
+        let safeBytes = defaultSafe.reduce(UInt64(0)) { $0 + $1.bytes }
+        if haloPulseDeduplicator.shouldNotifyCleanableCache(defaultSafeBytes: safeBytes) {
+            emitHaloPulse(mood: "remind", text: "Orbit 发现超过 5 GB 可安全释放缓存")
         }
     }
     func openCleanConfirm() {
@@ -584,7 +659,17 @@ final class AppState: ObservableObject {
         presentConfirmation(p, selection: selectedOrphanIds)
     }
     func loadDevTools() { fetch("dev-tools", flag: \.isLoadingDevTools) { (r: DevToolsPayload) in self.devTools = r.tools; self.mergeUpdatesIntoDevTools() } }
-    func loadDevPorts() { fetch("dev-ports", flag: \.isLoadingPorts) { (r: DevPortsPayload) in self.devPorts = r.ports } }
+    func loadDevPorts() {
+        fetch("dev-ports", flag: \.isLoadingPorts) { (r: DevPortsPayload) in
+            self.applyDevPortsResult(r.ports)
+        }
+    }
+    func applyDevPortsResult(_ ports: [DevPortEntry]) {
+        devPorts = ports
+        if haloPulseDeduplicator.shouldNotifyOrphanPorts(ports) {
+            emitHaloPulse(mood: "remind", text: "Orbit 检测到脱离宿主的孤儿监听端口")
+        }
+    }
     func loadStartupItems() {
         if selectedPage == .apps(.startup) { confirmationTicket = nil }
         fetch("startup-list", flag: \.isLoadingStartup) { (r: StartupListPayload) in self.startupEntries = r.items }
@@ -595,7 +680,7 @@ final class AppState: ObservableObject {
         }) else { return }
         prepareConfirm("startup-plan", payload: ["labels": [entry.label], "enable": enable])
     }
-    func stopDevProcess(pid: UInt32, stopToken: String) {
+    func stopDevProcess(pid: UInt32, stopToken: String, includeChildren: Bool = false) {
         guard canPresentConfirmation else { return }
         let jobID = "stop-\(UUID().uuidString)"
         let name = devPorts.first { $0.pid == pid }?.processName ?? "PID \(pid)"
@@ -607,12 +692,22 @@ final class AppState: ObservableObject {
         Task {
             defer { activity = nil; refreshGateStatus() }
             do {
-                let res: StopProcessResult = try await engine.run(operation: "stop-dev-process", jobId: jobID,
-                    payload: ["pid": Int(pid), "stopToken": stopToken])
+                let res: StopProcessResult = try await engine.run(
+                    operation: "stop-dev-process",
+                    jobId: jobID,
+                    payload: [
+                        "pid": Int(pid),
+                        "stopToken": stopToken,
+                        "includeChildren": includeChildren,
+                    ]
+                )
                 try? await Task.sleep(nanoseconds: 350_000_000)
                 loadDevPorts()
                 reportProcessStop(res, expectedPID: pid)
-            } catch { bannerError = error.localizedDescription }
+            } catch {
+                bannerError = error.localizedDescription
+                emitHaloPulse(mood: "sad", text: "Orbit 操作需复核")
+            }
         }
     }
 
@@ -620,12 +715,23 @@ final class AppState: ObservableObject {
         if result.pid != expectedPID {
             toastMessage = nil
             bannerError = "进程已变化，请刷新后核对。"
+            emitHaloPulse(mood: "sad", text: "Orbit 操作需复核")
         } else if result.ok {
             bannerError = nil
             toastMessage = result.message
+            emitHaloPulse(mood: "remind", text: "Orbit 已完成所选维护操作")
         } else {
             toastMessage = nil
             bannerError = result.message
+            emitHaloPulse(mood: "sad", text: "Orbit 操作需复核")
+        }
+    }
+
+    func reportExecutionSummaryPulse(_ summary: ExecutionSummary) {
+        if summary.failed == 0 && summary.partial == 0 && summary.cancelled == 0 && summary.succeeded > 0 {
+            emitHaloPulse(mood: "remind", text: "Orbit 已完成所选维护操作")
+        } else {
+            emitHaloPulse(mood: "sad", text: "Orbit 操作需复核")
         }
     }
 
@@ -700,6 +806,7 @@ final class AppState: ObservableObject {
                 guard activity?.jobID == jobId else { return }
                 resultActivity = activity
                 latestExecutionSummary = summary
+                reportExecutionSummaryPulse(summary)
                 switch kind {
                 case "deduplicate":
                     insights.invalidateCopies()

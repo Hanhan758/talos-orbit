@@ -16,6 +16,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 @main
+enum OrbitEntrypoint {
+    static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--self-check") {
+            OrbitSelfCheck.runAndExit()
+        }
+        TalosMacCareApp.main()
+    }
+}
+
 struct TalosMacCareApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var state = AppState()

@@ -14,8 +14,8 @@ use std::{
 use talos_security::fs_guard::canonical_no_symlink;
 fn db(n: &str) -> bool {
     [
-        "db", "db3", "sqlite", "sqlite3", "duckdb", "mdb", "realm", "ldb", "sql", "rdb", "sqlite2", "lmdb", "pdb",
-        "dbm", "accdb",
+        "db", "db3", "sqlite", "sqlite3", "duckdb", "mdb", "realm", "ldb", "sql", "rdb", "sqlite2",
+        "lmdb", "pdb", "dbm", "accdb",
     ]
     .contains(&n.rsplit('.').next().unwrap_or(""))
 }
@@ -52,7 +52,13 @@ fn sensitive(p: &Path) -> bool {
                 || s.starts_with(".env")
                 || matches!(
                     s.as_str(),
-                    "vault" | "secrets" | "credentials" | "private-data" | "private-vault" | "客户" | "个人档案"
+                    "vault"
+                        | "secrets"
+                        | "credentials"
+                        | "private-data"
+                        | "private-vault"
+                        | "客户"
+                        | "个人档案"
                 )
         })
 }
@@ -75,7 +81,11 @@ fn open_file(path: &Path, st: &fs::Metadata) -> Option<fs::File> {
     const LINKS: i32 = 0x20000000; // Darwin O_NOFOLLOW_ANY
     #[cfg(not(target_os = "macos"))]
     const LINKS: i32 = libc::O_NOFOLLOW;
-    let f = fs::OpenOptions::new().read(true).custom_flags(LINKS | libc::O_NONBLOCK).open(path).ok()?;
+    let f = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(LINKS | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
     unchanged(st, &f.metadata().ok()?).then_some(f)
 }
 // 元数据清单也拒绝软链、硬链接、越界和文件替换。
@@ -124,7 +134,11 @@ fn material(p: &Path) -> bool {
         return false;
     }
     matches!(
-        p.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase().as_str(),
+        p.extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
         "mp4"
             | "webm"
             | "mov"
@@ -164,10 +178,15 @@ enum Target {
     Unsafe,
 }
 fn target(root: &Path, sub: &Path) -> Target {
-    if sub.as_os_str().is_empty() || sub.components().any(|x| !matches!(x, Component::Normal(_))) || sensitive(sub) {
+    if sub.as_os_str().is_empty()
+        || sub.components().any(|x| !matches!(x, Component::Normal(_)))
+        || sensitive(sub)
+    {
         return Target::Unsafe;
     }
-    let Ok(top) = root.symlink_metadata() else { return Target::Unsafe };
+    let Ok(top) = root.symlink_metadata() else {
+        return Target::Unsafe;
+    };
     if !top.is_dir() {
         return Target::Unsafe;
     }
@@ -191,10 +210,19 @@ fn target(root: &Path, sub: &Path) -> Target {
 fn hex_digest(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|v| v.is_ascii_hexdigit())
 }
-fn check_manifest(path: &Path, deep: bool, cancel: &AtomicBool, known: &mut HashSet<[u8; 32]>) -> Option<Value> {
+fn check_manifest(
+    path: &Path,
+    deep: bool,
+    cancel: &AtomicBool,
+    known: &mut HashSet<[u8; 32]>,
+) -> Option<Value> {
     let m = read_json(path)?;
     let root = canonical_no_symlink(path.parent()?.to_str()?).ok()?;
-    let list = m.get("entries").or_else(|| m.get("files")).or_else(|| m.get("resources"))?.as_array()?;
+    let list = m
+        .get("entries")
+        .or_else(|| m.get("files"))
+        .or_else(|| m.get("resources"))?
+        .as_array()?;
     let mut base = PathBuf::new();
     let asset = m.get("asset").is_some() || name(path) == "resource-manifest.json";
     if let Some(n) = m.pointer("/asset/source_path").and_then(Value::as_str) {
@@ -329,7 +357,9 @@ fn check_manifest(path: &Path, deep: bool, cancel: &AtomicBool, known: &mut Hash
         if level != "warning" {
             level = "protected"
         }
-        if m.get("status").is_some_and(|s| s != "complete" && s != "verified") {
+        if m.get("status")
+            .is_some_and(|s| s != "complete" && s != "verified")
+        {
             text.push_str(" · 清单未标明已完成");
             if level != "warning" {
                 level = "review"
@@ -346,9 +376,13 @@ fn check_manifest(path: &Path, deep: bool, cancel: &AtomicBool, known: &mut Hash
                 level = "review"
             }
         }
-        if let Some(s) = m["expires_at"].as_str().or_else(|| m.pointer("/retention/expires_at").and_then(Value::as_str))
+        if let Some(s) = m["expires_at"]
+            .as_str()
+            .or_else(|| m.pointer("/retention/expires_at").and_then(Value::as_str))
         {
-            if let Ok(t) = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339) {
+            if let Ok(t) =
+                time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+            {
                 let expired = t <= time::OffsetDateTime::now_utc();
                 text.push_str(&format!(
                     " · 清单{} {}",
@@ -363,7 +397,18 @@ fn check_manifest(path: &Path, deep: bool, cancel: &AtomicBool, known: &mut Hash
             }
         }
     }
-    Some(item(name(&root), text, size, path, level, if backup { "备份清单" } else { "清单核验" }))
+    Some(item(
+        name(&root),
+        text,
+        size,
+        path,
+        level,
+        if backup {
+            "备份清单"
+        } else {
+            "清单核验"
+        },
+    ))
 }
 pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
     let deep = p["verifyHashes"] == true;
@@ -396,10 +441,17 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
             gaps += 1;
             continue;
         }
-        let d=match talos_security::fs_guard::canonical_no_symlink(&seed.to_string_lossy()){
-            Ok(d)=>d,
-            Err(talos_security::SecurityError::Io(e)) if e.kind()==std::io::ErrorKind::NotFound && defaults=>continue,
-            Err(_)=>{gaps+=1;continue}
+        let d = match talos_security::fs_guard::canonical_no_symlink(&seed.to_string_lossy()) {
+            Ok(d) => d,
+            Err(talos_security::SecurityError::Io(e))
+                if e.kind() == std::io::ErrorKind::NotFound && defaults =>
+            {
+                continue;
+            }
+            Err(_) => {
+                gaps += 1;
+                continue;
+            }
         };
         {
             if d.ends_with("IndexedDB") {
@@ -457,7 +509,14 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
                     };
                     let (b, g) = measure(&f, cancel);
                     gaps += g;
-                    rows.push(item(tag, format!("由 active.json 标识 · {}", name(&f)), b, &f, "protected", "代际索引"));
+                    rows.push(item(
+                        tag,
+                        format!("由 active.json 标识 · {}", name(&f)),
+                        b,
+                        &f,
+                        "protected",
+                        "代际索引",
+                    ));
                 }
             }
             continue;
@@ -483,7 +542,12 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
                 && d.parent().is_some_and(|p| p.ends_with("share/talos"))
                 && name(&d).starts_with("unified-data-restore-")
             {
-                let original = d.parent().unwrap().join("unified-data/backups").join(id).join("manifest.json");
+                let original = d
+                    .parent()
+                    .unwrap()
+                    .join("unified-data/backups")
+                    .join(id)
+                    .join("manifest.json");
                 match json_bytes(&original) {
                     Some(buf) if hex::encode(Sha256::digest(&buf)).eq_ignore_ascii_case(h) => {
                         status.push_str("原备份清单与回执摘要匹配。")
@@ -530,8 +594,17 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
             if st.is_dir() {
                 if matches!(
                     low.as_str(),
-                    ".git" | "node_modules" | "target" | ".venv" | ".build" | "vendor" | "customers" | "world.ontos"
-                ) || (defaults && d.ends_with(".codex") && !matches!(low.as_str(), "backups" | "sqlite"))
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | ".venv"
+                        | ".build"
+                        | "vendor"
+                        | "customers"
+                        | "world.ontos"
+                ) || (defaults
+                    && d.ends_with(".codex")
+                    && !matches!(low.as_str(), "backups" | "sqlite"))
                 {
                     continue;
                 }
@@ -541,12 +614,22 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
             if !st.is_file() {
                 continue;
             }
-            if matches!(low.as_str(), "manifest.json" | "resource-manifest.json" | "backup-manifest.json") {
+            if matches!(
+                low.as_str(),
+                "manifest.json" | "resource-manifest.json" | "backup-manifest.json"
+            ) {
                 if let Some(v) = check_manifest(&f, deep, cancel, &mut known) {
                     rows.push(v)
                 } else if !cancel.load(Ordering::Relaxed) {
-                    gaps+=1;
-                    rows.push(item(name(&f),"清单无法核验，可能为空、格式不支持、超出大小限制或不可读。",0,&f,"warning","清单不可用"));
+                    gaps += 1;
+                    rows.push(item(
+                        name(&f),
+                        "清单无法核验，可能为空、格式不支持、超出大小限制或不可读。",
+                        0,
+                        &f,
+                        "warning",
+                        "清单不可用",
+                    ));
                 }
                 continue;
             }
@@ -557,7 +640,9 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
                 .and_then(|t| SystemTime::now().duration_since(t).ok())
                 .map(|s| format!("{} 天前更新", s.as_secs() / 86400))
                 .unwrap_or_else(|| "日期未知".into());
-            let related = ["-wal", "-shm", "-journal"].iter().find(|s| low.ends_with(**s));
+            let related = ["-wal", "-shm", "-journal"]
+                .iter()
+                .find(|s| low.ends_with(**s));
             if let Some(suffix) = related {
                 let n = name(&f);
                 let orig = &n[..n.len() - suffix.len()];
@@ -585,14 +670,21 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
                         count += 1
                     }
                 }
-                let risk =
-                    if st.len() == 0 { "主文件为空，需确认用途" } else { "含主文件及其伴随文件" };
+                let risk = if st.len() == 0 {
+                    "主文件为空，需确认用途"
+                } else {
+                    "含主文件及其伴随文件"
+                };
                 rows.push(item(
                     name(&f),
                     format!("{age} · {count} 个伴随文件 · {risk}"),
                     total,
                     &f,
-                    if st.len() == 0 { "warning" } else { "protected" },
+                    if st.len() == 0 {
+                        "warning"
+                    } else {
+                        "protected"
+                    },
                     "数据库",
                 ))
             } else if archive(&low) || low.contains(".bak-") {
@@ -610,18 +702,34 @@ pub fn scan(root: &Path, home: &Path, p: &Value, cancel: &AtomicBool) -> Value {
                     bytes,
                     &f,
                     "protected",
-                    if rotation { "轮换备份" } else { "历史包" },
+                    if rotation {
+                        "轮换备份"
+                    } else {
+                        "历史包"
+                    },
                 ))
             }
         }
     }
-    rows.sort_by_key(|r| (r["level"] != "warning", std::cmp::Reverse(r["bytes"].as_u64().unwrap_or(0))));
+    rows.sort_by_key(|r| {
+        (
+            r["level"] != "warning",
+            std::cmp::Reverse(r["bytes"].as_u64().unwrap_or(0)),
+        )
+    });
     let mut notes = vec![format!(
         "不读取数据库记录。备份仅对照清单、文件大小及明确到期日，未试恢复。普通资源按{}核对。清单条目可能与目录统计重叠，不能相加。",
-        if deep { "大小和 SHA-256" } else { "路径和大小" }
+        if deep {
+            "大小和 SHA-256"
+        } else {
+            "路径和大小"
+        }
     )];
     if stopped || gaps > 0 {
-        notes.push(format!("扫描未完全覆盖，{} 处不可读或格式不支持。可缩小目录重试。", gaps))
+        notes.push(format!(
+            "扫描未完全覆盖，{} 处不可读或格式不支持。可缩小目录重试。",
+            gaps
+        ))
     }
     json!({"items":rows,"notes":notes,"cancelled":cancel.load(Ordering::Relaxed)})
 }
@@ -630,11 +738,11 @@ mod tests {
     use super::*;
     #[test]
     fn corrupt_resource_manifest_reports_warning() {
-        let t=tempfile::tempdir().unwrap();
-        fs::write(t.path().join("resource-manifest.json"),b"{").unwrap();
-        let r=scan(t.path(),t.path(),&json!({}),&AtomicBool::new(false));
-        assert_eq!(r["items"][0]["level"],"warning");
-        assert_eq!(r["items"][0]["category"],"清单不可用");
+        let t = tempfile::tempdir().unwrap();
+        fs::write(t.path().join("resource-manifest.json"), b"{").unwrap();
+        let r = scan(t.path(), t.path(), &json!({}), &AtomicBool::new(false));
+        assert_eq!(r["items"][0]["level"], "warning");
+        assert_eq!(r["items"][0]["category"], "清单不可用");
     }
     #[test]
     fn lemo_external_footage_is_hashed() {
@@ -643,8 +751,8 @@ mod tests {
         let f = d.path().join("resource-manifest.json");
         fs::write(d.path().join("resources/a.mp4"), b"abc").unwrap();
         fs::write(&f, json!({"resources":[{"kind":"external-material","path":"a.mp4","bytes":3,"sha256":"0".repeat(64)}]}).to_string()).unwrap();
-        let r=check_manifest(&f,true,&AtomicBool::new(false),&mut HashSet::new()).unwrap();
-        assert_eq!(r["level"],"warning");
+        let r = check_manifest(&f, true, &AtomicBool::new(false), &mut HashSet::new()).unwrap();
+        assert_eq!(r["level"], "warning");
     }
     #[test]
     fn snapshot_omission_tamper_and_escape() {
@@ -686,7 +794,10 @@ mod tests {
             let row = check_manifest(&m, true, &cancel, &mut known).unwrap();
             assert_eq!(row["level"], "review");
             let d = row["detail"].as_str().unwrap();
-            assert!(d.contains("在盘 1") && d.contains("不符 0") && !d.contains("哈希通过"), "{d}");
+            assert!(
+                d.contains("在盘 1") && d.contains("不符 0") && !d.contains("哈希通过"),
+                "{d}"
+            );
             assert!(if id == "a" {
                 d.contains("已到期")
             } else {
@@ -714,9 +825,14 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let row = check_manifest(&m, true, &cancel, &mut HashSet::new()).unwrap();
         let text = row["detail"].as_str().unwrap();
-        assert!(text.contains("缺失 0") && text.contains("未核验 6") && text.contains("在盘 0"), "{text}");
+        assert!(
+            text.contains("缺失 0") && text.contains("未核验 6") && text.contains("在盘 0"),
+            "{text}"
+        );
         std::os::unix::fs::symlink(&m, p.join("manifest.json")).unwrap();
-        assert!(check_manifest(&p.join("manifest.json"), true, &cancel, &mut HashSet::new()).is_none());
+        assert!(
+            check_manifest(&p.join("manifest.json"), true, &cancel, &mut HashSet::new()).is_none()
+        );
     }
     #[test]
     fn asset_expiration_is_not_a_backup_rule() {
@@ -737,7 +853,8 @@ mod tests {
         let row = check_manifest(&m, true, &cancel, &mut HashSet::new()).unwrap();
         assert_eq!(row["level"], "info");
         assert!(
-            row["detail"].as_str().unwrap().contains("哈希通过 1") && !row["detail"].as_str().unwrap().contains("到期")
+            row["detail"].as_str().unwrap().contains("哈希通过 1")
+                && !row["detail"].as_str().unwrap().contains("到期")
         );
     }
     #[test]
@@ -763,7 +880,10 @@ mod tests {
         fs::write(&m, json!({"entries":rows}).to_string()).unwrap();
         let row = check_manifest(&m, true, &cancel, &mut HashSet::new()).unwrap();
         let d = row["detail"].as_str().unwrap();
-        assert!(d.contains("未核验 8") && d.contains("不符 0") && d.contains("哈希通过 0"), "{d}");
+        assert!(
+            d.contains("未核验 8") && d.contains("不符 0") && d.contains("哈希通过 0"),
+            "{d}"
+        );
     }
     #[test]
     fn receipt_references_only_manifest_in_selected_scope() {

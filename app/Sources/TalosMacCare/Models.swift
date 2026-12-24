@@ -151,9 +151,118 @@ struct DevToolEntry: Decodable, Identifiable { let id, name, category, version, 
 struct DevToolsPayload: Decodable { let tools: [DevToolEntry] }
 struct StartupEntry: Decodable, Identifiable { let id, label, path, domain, reason: String; let program: String?; let enabled, manageable, programExists: Bool }
 struct StartupListPayload: Decodable { let items: [StartupEntry] }
-struct DevPortEntry: Decodable, Identifiable { let id, processName, address, category, reason: String; let pid: UInt32; let port: UInt16; let memoryBytes: UInt64; let cpuPercent: Double; let manageable: Bool; let stopToken: String?; var family: String? }
+struct ParentProcessHop: Decodable, Equatable, Hashable {
+    let pid: UInt32
+    let name: String
+}
+
+struct DevPortEntry: Decodable, Identifiable {
+    let id, processName, address, category, reason: String
+    let pid: UInt32
+    let port: UInt16
+    let memoryBytes: UInt64
+    let cpuPercent: Double
+    let manageable: Bool
+    let stopToken: String?
+    var family: String?
+    var ppid: UInt32?
+    var parentChain: [ParentProcessHop]
+    var hostLabel: String?
+    var isOrphan: Bool
+    var childCount: Int
+
+    init(
+        id: String,
+        processName: String,
+        address: String,
+        category: String,
+        reason: String,
+        pid: UInt32,
+        port: UInt16,
+        memoryBytes: UInt64,
+        cpuPercent: Double,
+        manageable: Bool,
+        stopToken: String?,
+        family: String? = nil,
+        ppid: UInt32? = nil,
+        parentChain: [ParentProcessHop] = [],
+        hostLabel: String? = nil,
+        isOrphan: Bool = false,
+        childCount: Int = 0
+    ) {
+        self.id = id
+        self.processName = processName
+        self.address = address
+        self.category = category
+        self.reason = reason
+        self.pid = pid
+        self.port = port
+        self.memoryBytes = memoryBytes
+        self.cpuPercent = cpuPercent
+        self.manageable = manageable
+        self.stopToken = stopToken
+        self.family = family
+        self.ppid = ppid
+        self.parentChain = parentChain
+        self.hostLabel = hostLabel
+        self.isOrphan = isOrphan
+        self.childCount = childCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, processName, address, category, reason, pid, port, memoryBytes, cpuPercent
+        case manageable, stopToken, family, ppid, parentChain, hostLabel, isOrphan, childCount
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        processName = try c.decode(String.self, forKey: .processName)
+        address = try c.decode(String.self, forKey: .address)
+        category = try c.decode(String.self, forKey: .category)
+        reason = try c.decode(String.self, forKey: .reason)
+        pid = try c.decode(UInt32.self, forKey: .pid)
+        port = try c.decode(UInt16.self, forKey: .port)
+        memoryBytes = try c.decode(UInt64.self, forKey: .memoryBytes)
+        cpuPercent = try c.decode(Double.self, forKey: .cpuPercent)
+        manageable = try c.decode(Bool.self, forKey: .manageable)
+        stopToken = try c.decodeIfPresent(String.self, forKey: .stopToken)
+        family = try c.decodeIfPresent(String.self, forKey: .family)
+        ppid = try c.decodeIfPresent(UInt32.self, forKey: .ppid)
+        parentChain = try c.decodeIfPresent([ParentProcessHop].self, forKey: .parentChain) ?? []
+        hostLabel = try c.decodeIfPresent(String.self, forKey: .hostLabel)
+        isOrphan = try c.decodeIfPresent(Bool.self, forKey: .isOrphan) ?? false
+        childCount = try c.decodeIfPresent(Int.self, forKey: .childCount) ?? 0
+    }
+}
+
 struct DevPortsPayload: Decodable { let ports: [DevPortEntry] }
-struct StopProcessResult: Decodable { let pid: UInt32; let ok: Bool; let message: String }
+
+struct StopProcessResult: Decodable {
+    let pid: UInt32
+    let ok: Bool
+    let message: String
+    var stoppedChildren: Int
+
+    init(pid: UInt32, ok: Bool, message: String, stoppedChildren: Int = 0) {
+        self.pid = pid
+        self.ok = ok
+        self.message = message
+        self.stoppedChildren = stoppedChildren
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pid, ok, message, stoppedChildren
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pid = try c.decode(UInt32.self, forKey: .pid)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        message = try c.decode(String.self, forKey: .message)
+        stoppedChildren = try c.decodeIfPresent(Int.self, forKey: .stoppedChildren) ?? 0
+    }
+}
 
 struct AiAssetEntry: Decodable, Identifiable {
     let id, name, category, path, note: String

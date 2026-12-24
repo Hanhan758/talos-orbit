@@ -69,7 +69,10 @@ fn open_checked(p: &Path, meta: &Metadata) -> io::Result<File> {
     const NO_LINKS: i32 = 0x20000000;
     #[cfg(not(target_os = "macos"))]
     const NO_LINKS: i32 = libc::O_NOFOLLOW;
-    let f = OpenOptions::new().read(true).custom_flags(NO_LINKS | libc::O_NONBLOCK).open(p)?;
+    let f = OpenOptions::new()
+        .read(true)
+        .custom_flags(NO_LINKS | libc::O_NONBLOCK)
+        .open(p)?;
     if !same_file(meta, &f.metadata()?) {
         return Err(io::Error::other("文件变化或存在多处引用"));
     }
@@ -105,11 +108,17 @@ impl Audit<'_> {
         if tot.files == 0 && tot.gaps == 0 && !self.home.join(rel).exists() {
             return;
         }
-        let detail = if tot.gaps > 0 { format!("{detail} · {} 项未计入", tot.gaps) } else { detail };
+        let detail = if tot.gaps > 0 {
+            format!("{detail} · {} 项未计入", tot.gaps)
+        } else {
+            detail
+        };
         metrics["recentBytes"] = json!(tot.new_bytes);
         metrics["fileCount"] = json!(tot.files);
-        self.items.push(json!({"category":category,"title":title,"path":self.home.join(rel).to_string_lossy(),
-            "bytes":tot.bytes,"level":level,"detail":detail,"metrics":metrics}));
+        self.items.push(
+            json!({"category":category,"title":title,"path":self.home.join(rel).to_string_lossy(),
+            "bytes":tot.bytes,"level":level,"detail":detail,"metrics":metrics}),
+        );
     }
     // 仅从已知根目录向下统计，不跟随符号链接，不跨卷。按磁盘块计量，硬链接只记一次。
     fn collect(&mut self, rel: &str, mut visit: impl FnMut(&Path, &Metadata)) -> Totals {
@@ -182,7 +191,11 @@ impl Audit<'_> {
     }
     fn simple(&mut self, rel: &str, title: &str, category: &str, kind: &str) {
         let t = self.collect(rel, |_, _| {});
-        let detail = format!("{kind} · {} 个文件 · 近 7 天新建 {}", t.files, size(t.new_bytes));
+        let detail = format!(
+            "{kind} · {} 个文件 · 近 7 天新建 {}",
+            t.files,
+            size(t.new_bytes)
+        );
         self.emit((category, title), rel, t, detail, "protected", json!({}));
     }
     fn sessions(&mut self, rel: &str, title: &str) {
@@ -227,7 +240,12 @@ impl Audit<'_> {
         if cancelled(self.stop) {
             return;
         }
-        let mut info = format!("近 7 天新建 {} · JSONL {} · Zstd {}", size(tot.new_bytes), size(raw), size(packed));
+        let mut info = format!(
+            "近 7 天新建 {} · JSONL {} · Zstd {}",
+            size(tot.new_bytes),
+            size(raw),
+            size(packed)
+        );
         if !logs.is_empty() {
             info.push_str(&format!(
                 "\n近 7 天修改的日志已分析 {}/{} 份 · 图片 {} · 音频 {}",
@@ -242,7 +260,9 @@ impl Audit<'_> {
                 size(m.text), pct(media, m.text), size(m.repeat), pct(m.repeat, media), size(m.compacted), size(m.replayed)
             ));
             if m.limited || n != logs.len() {
-                self.notes.push(format!("{title} 只统计稳定、可读且在扫描预算内的记录，重复量是下限。"))
+                self.notes.push(format!(
+                    "{title} 只统计稳定、可读且在扫描预算内的记录，重复量是下限。"
+                ))
             }
         }
         // rawBytes、packedBytes 是磁盘分配量。媒体占比使用成功分析的原始日志长度作分母。
@@ -296,16 +316,25 @@ struct Encoded {
     digest: Sha256,
 }
 fn data_header(p: &[u8]) -> Option<(bool, usize)> {
-    let (audio, subtype) =
-        if let Some(s) = p.strip_prefix(b"data:image/") { (false, s) } else { (true, p.strip_prefix(b"data:audio/")?) };
+    let (audio, subtype) = if let Some(s) = p.strip_prefix(b"data:image/") {
+        (false, s)
+    } else {
+        (true, p.strip_prefix(b"data:audio/")?)
+    };
     let len = subtype.iter().take(45).position(|&v| v == b';')?;
     (len > 0
         && subtype[len..].starts_with(b";base64,")
-        && subtype[..len].iter().all(|v| v.is_ascii_alphanumeric() || b"._+-".contains(v)))
+        && subtype[..len]
+            .iter()
+            .all(|v| v.is_ascii_alphanumeric() || b"._+-".contains(v)))
     .then_some((audio, 11 + len + 8))
 }
 fn trim_space(p: &[u8]) -> &[u8] {
-    let n = p.iter().take(16).take_while(|&&c| matches!(c, b' ' | b'\t' | b'\r')).count();
+    let n = p
+        .iter()
+        .take(16)
+        .take_while(|&&c| matches!(c, b' ' | b'\t' | b'\r'))
+        .count();
     &p[n..]
 }
 
@@ -326,13 +355,19 @@ fn media_from(input: &mut impl Read, stop: &AtomicBool) -> io::Result<Media> {
         let offset = out.text - count as u64;
         let n = input.read(&mut buf[count..])?;
         count += n;
-        let end = if n == 0 { count } else { count.saturating_sub(LOOK) };
+        let end = if n == 0 {
+            count
+        } else {
+            count.saturating_sub(LOOK)
+        };
         let mut i = 0;
         out.text += n as u64;
         while i < end {
             if let Some(t) = token.as_mut() {
                 let a = i;
-                while i < end && (buf[i].is_ascii_alphanumeric() || matches!(buf[i], b'+' | b'/' | b'=')) {
+                while i < end
+                    && (buf[i].is_ascii_alphanumeric() || matches!(buf[i], b'+' | b'/' | b'='))
+                {
                     i += 1
                 }
                 t.digest.update(&buf[a..i]);
@@ -377,7 +412,11 @@ fn media_from(input: &mut impl Read, stop: &AtomicBool) -> io::Result<Media> {
                 }
                 b'd' => {
                     if let Some((audio, h)) = data_header(tail) {
-                        token = Some(Encoded { audio, len: 0, digest: Sha256::new() });
+                        token = Some(Encoded {
+                            audio,
+                            len: 0,
+                            digest: Sha256::new(),
+                        });
                         i += h;
                         continue;
                     }
@@ -423,15 +462,23 @@ fn number(p: &[u8], at: usize) -> Option<usize> {
     Some(u32::from_be_bytes(p.get(at..at + 4)?.try_into().ok()?) as usize)
 }
 fn content_kind(name: &str) -> Source {
-    let clean = name.strip_prefix(".codex/").or_else(|| name.strip_prefix(".claude/")).unwrap_or(name);
+    let clean = name
+        .strip_prefix(".codex/")
+        .or_else(|| name.strip_prefix(".claude/"))
+        .unwrap_or(name);
     if blocked(clean) {
         return Source::Other;
     }
-    let Some((dir, base)) = clean.split_once('/') else { return Source::Other };
+    let Some((dir, base)) = clean.split_once('/') else {
+        return Source::Other;
+    };
     match dir {
         "sessions" | "archived_sessions"
             if (base.ends_with(".jsonl") || base.ends_with(".jsonl.zst"))
-                && base.rsplit('/').next().is_some_and(|s| s.starts_with("rollout-")) =>
+                && base
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|s| s.starts_with("rollout-")) =>
         {
             if dir == "sessions" {
                 Source::Codex
@@ -447,7 +494,11 @@ fn content_kind(name: &str) -> Source {
 // DIRC v2 只保留对象 ID 对应的来源类别。路径不进入结果，未能匹配的对象不推断来源。
 fn git_index(x: &[u8], stop: &AtomicBool) -> Option<Index> {
     let count = number(x, 8)?;
-    if !x.starts_with(b"DIRC") || number(x, 4)? != 2 || count > MAX_OBJECTS || count.saturating_mul(64) > x.len() {
+    if !x.starts_with(b"DIRC")
+        || number(x, 4)? != 2
+        || count > MAX_OBJECTS
+        || count.saturating_mul(64) > x.len()
+    {
         return None;
     }
     let mut map = Index::new();
@@ -541,8 +592,10 @@ impl Audit<'_> {
             match path.as_slice() {
                 ["codebases", _, "secondary-index"] => alternatives.push((p.to_owned(), m.clone())),
                 ["stores" | "roots", _, "secondary-index-baseline"] => {
-                    stores.entry(root.join(path[0]).join(path[1])).or_default().baseline =
-                        Some((p.to_owned(), m.clone()));
+                    stores
+                        .entry(root.join(path[0]).join(path[1]))
+                        .or_default()
+                        .baseline = Some((p.to_owned(), m.clone()));
                 }
                 ["stores" | "roots", _, "objects", "pack", file] => {
                     let s = stores.entry(root.join(path[0]).join(path[1])).or_default();
@@ -560,8 +613,9 @@ impl Audit<'_> {
         let mut quota = 128 << 20;
         let mut other = Index::new();
         let stop = self.stop;
-        let load =
-            |x: (PathBuf, Metadata), budget: &mut u64| read_index(&x.0, &x.1, budget).and_then(|v| git_index(&v, stop));
+        let load = |x: (PathBuf, Metadata), budget: &mut u64| {
+            read_index(&x.0, &x.1, budget).and_then(|v| git_index(&v, stop))
+        };
         for item in alternatives {
             if cancelled(stop) {
                 return;
@@ -604,8 +658,11 @@ impl Audit<'_> {
                 if cancelled(stop) {
                     return;
                 }
-                let Some(&length) = store.packs.get(&path.with_extension("pack")) else { continue };
-                let Some(entries) = read_index(&path, &m, &mut quota).and_then(|x| pack_offsets(&x, length, stop))
+                let Some(&length) = store.packs.get(&path.with_extension("pack")) else {
+                    continue;
+                };
+                let Some(entries) =
+                    read_index(&path, &m, &mut quota).and_then(|x| pack_offsets(&x, length, stop))
                 else {
                     continue;
                 };
@@ -651,7 +708,11 @@ impl Audit<'_> {
             rel,
             tot,
             info,
-            if temp > 0 || parsed != packs { "review" } else { "protected" },
+            if temp > 0 || parsed != packs {
+                "review"
+            } else {
+                "protected"
+            },
             json!({
                 "packCount": packs,
                 "parsedPacks": parsed,
@@ -698,11 +759,31 @@ pub fn scan(home: &Path, cancel: &Arc<AtomicBool>) -> Value {
     a.sessions(".codex/archived_sessions", "Codex 归档");
     a.cursor();
     for (rel, title, category, kind) in [
-        (".codex/thread_history_1.sqlite", "线程历史数据库", "Codex", "现存数据库"),
+        (
+            ".codex/thread_history_1.sqlite",
+            "线程历史数据库",
+            "Codex",
+            "现存数据库",
+        ),
         (".claude/projects", "Claude 项目记录", "Claude", "项目历史"),
-        ("Library/Application Support/obsidian/IndexedDB", "Obsidian 共享存储", "Obsidian", "多个笔记库可能共用"),
-        (".local/share/noos/backups", "Noos 备份", "Noos", "未判定是否到期"),
-        (".local/share/noos/runtime.sqlite3", "Noos 运行库", "Noos", "现存数据库"),
+        (
+            "Library/Application Support/obsidian/IndexedDB",
+            "Obsidian 共享存储",
+            "Obsidian",
+            "多个笔记库可能共用",
+        ),
+        (
+            ".local/share/noos/backups",
+            "Noos 备份",
+            "Noos",
+            "未判定是否到期",
+        ),
+        (
+            ".local/share/noos/runtime.sqlite3",
+            "Noos 运行库",
+            "Noos",
+            "现存数据库",
+        ),
     ] {
         if cancelled(cancel) {
             break;
@@ -751,7 +832,10 @@ mod tests {
 {"type":"other","output":"data:image/png;base64,QUJDRA=="}
 "#;
         let out = media_from(&mut Tiny(raw), &AtomicBool::new(false)).unwrap();
-        assert_eq!((out.text, out.images, out.audio, out.repeat, out.replayed), (raw.len() as u64, 16, 16, 16, 8));
+        assert_eq!(
+            (out.text, out.images, out.audio, out.repeat, out.replayed),
+            (raw.len() as u64, 16, 16, 16, 8)
+        );
         let single = media_from(&mut &raw[..], &AtomicBool::new(false)).unwrap();
         assert_eq!(single.repeat, out.repeat);
         assert_eq!(single.replayed, out.replayed);
@@ -768,7 +852,10 @@ mod tests {
         let m = media_from(&mut row.as_slice(), &AtomicBool::new(false)).unwrap();
         assert_eq!(m.images, 900_000);
         assert!(media_from(&mut row.as_slice(), &AtomicBool::new(true)).is_err());
-        assert_eq!(scan(Path::new("/unused"), &Arc::new(AtomicBool::new(true)))["cancelled"], true);
+        assert_eq!(
+            scan(Path::new("/unused"), &Arc::new(AtomicBool::new(true)))["cancelled"],
+            true
+        );
     }
     #[test]
     fn skips_links_and_private_names_and_never_exports_session_text() {
@@ -778,9 +865,18 @@ mod tests {
             root.join("rollout-hidden_title.jsonl"),
             br#"{"type":"event_msg","note":"NEVER_LEAK", "data":"data:audio/wav;base64,QUJDRA=="}"#,
         );
-        put(root.join("rollout-history.jsonl.zst"), b"data:audio/wav;base64,QUJDRA==");
-        put(root.join("CONFIDENTIAL/rollout-skip.jsonl"), b"data:audio/wav;base64,QUJDRA==");
-        put(root.join("rollout-sanctum.jsonl"), b"data:audio/wav;base64,QUJDRA==");
+        put(
+            root.join("rollout-history.jsonl.zst"),
+            b"data:audio/wav;base64,QUJDRA==",
+        );
+        put(
+            root.join("CONFIDENTIAL/rollout-skip.jsonl"),
+            b"data:audio/wav;base64,QUJDRA==",
+        );
+        put(
+            root.join("rollout-sanctum.jsonl"),
+            b"data:audio/wav;base64,QUJDRA==",
+        );
         put(h.join("outside.jsonl"), b"data:audio/wav;base64,QUJDRA==");
         symlink(h.join("outside.jsonl"), root.join("rollout-link.jsonl")).unwrap();
         symlink(&root, h.join(".claude")).unwrap();
@@ -788,7 +884,11 @@ mod tests {
         let text = report.to_string();
         assert!(text.contains("音频 8 B"), "{text}");
         assert!(text.contains("1/1"));
-        assert!(!text.contains("hidden_title") && !text.contains("NEVER_LEAK") && !text.contains("QUJDRA"));
+        assert!(
+            !text.contains("hidden_title")
+                && !text.contains("NEVER_LEAK")
+                && !text.contains("QUJDRA")
+        );
         assert!(root.join("rollout-hidden_title.jsonl").exists());
     }
     #[test]
@@ -807,10 +907,19 @@ mod tests {
         let report: Value = serde_json::from_slice(&encoded).unwrap();
         let rows = report["items"].as_array().unwrap();
         assert_eq!(rows.len(), 3);
-        for (ix, rel) in [".codex/sessions", ".codex/archived_sessions"].iter().enumerate() {
+        for (ix, rel) in [".codex/sessions", ".codex/archived_sessions"]
+            .iter()
+            .enumerate()
+        {
             let metrics = &rows[ix]["metrics"];
-            let raw = fs::metadata(h.join(rel).join("rollout-demo.jsonl")).unwrap().blocks() * 512;
-            let packed = fs::metadata(h.join(rel).join("rollout-tiny.jsonl.zst")).unwrap().blocks() * 512;
+            let raw = fs::metadata(h.join(rel).join("rollout-demo.jsonl"))
+                .unwrap()
+                .blocks()
+                * 512;
+            let packed = fs::metadata(h.join(rel).join("rollout-tiny.jsonl.zst"))
+                .unwrap()
+                .blocks()
+                * 512;
             assert_eq!(rows[ix]["bytes"], raw + packed);
             assert_eq!(metrics["rawBytes"], raw);
             assert_eq!(metrics["packedBytes"], packed);
@@ -870,12 +979,20 @@ mod tests {
         assert_eq!(metrics["fileCount"], 4);
         assert_eq!(metrics["packCount"], 1);
         assert_eq!(metrics["parsedPacks"], 1);
-        assert_eq!(metrics["temporaryBytes"], fs::metadata(pack.join(".tmp-orphan")).unwrap().blocks() * 512);
+        assert_eq!(
+            metrics["temporaryBytes"],
+            fs::metadata(pack.join(".tmp-orphan")).unwrap().blocks() * 512
+        );
         assert_eq!(metrics["codexBytes"], 40);
         assert_eq!(metrics["archiveBytes"], 30);
         assert_eq!(metrics["claudeBytes"], 20);
         assert!(metrics.as_object().unwrap().values().all(Value::is_u64));
-        assert!(value.to_string().contains("Codex 40 B、归档 30 B、Claude 20 B"), "{value}");
+        assert!(
+            value
+                .to_string()
+                .contains("Codex 40 B、归档 30 B、Claude 20 B"),
+            "{value}"
+        );
         assert!(!value.to_string().contains("rollout-abc"));
         assert!(pack.join(".tmp-orphan").exists());
     }
@@ -887,7 +1004,13 @@ mod tests {
         let row = &report["items"][0];
         assert_eq!(row["bytes"], 0);
         assert_eq!(row["level"], "protected");
-        assert!(row["metrics"].as_object().unwrap().values().all(|n| n.as_u64() == Some(0)));
+        assert!(
+            row["metrics"]
+                .as_object()
+                .unwrap()
+                .values()
+                .all(|n| n.as_u64() == Some(0))
+        );
     }
     #[test]
     fn allows_home_path_containing_substring_like_secretary() {
@@ -902,7 +1025,11 @@ mod tests {
     #[test]
     fn invalid_indexes_do_not_produce_attribution() {
         let stop = AtomicBool::new(false);
-        for data in [b"garbage".as_slice(), b"DIRC\0\0\0\x02\xff\xff\xff\xff", &[0; 1200]] {
+        for data in [
+            b"garbage".as_slice(),
+            b"DIRC\0\0\0\x02\xff\xff\xff\xff",
+            &[0; 1200],
+        ] {
             assert!(git_index(data, &stop).is_none());
             assert!(pack_offsets(data, 122, &stop).is_none());
         }

@@ -4,7 +4,7 @@
 
 **macOS 14 及以上 · Apple Silicon · SwiftUI + Rust**
 
-[下载 v2.6.0（arm64 DMG）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.dmg)（[SHA-256](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.dmg.sha256)） · [下载 v2.6.0（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.zip)（[SHA-256](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.zip.sha256)） · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.6.0) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [许可](#许可)
+[下载 v2.6.0（arm64 DMG）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.dmg)（[SHA-256](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.dmg.sha256)） · [下载 v2.6.0（arm64 ZIP）](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.zip)（[SHA-256](https://github.com/Hanhan758/talos-orbit/releases/download/v2.6.0/TALOS-Orbit-2.6.0-arm64.zip.sha256)） · [发行说明](https://github.com/Hanhan758/talos-orbit/releases/tag/v2.6.0) · [安装与升级](#安装与升级) · [终端命令](#终端命令) · [隐私与安全](PRIVACY.md) · [许可](#许可)
 
 ![Orbit 浅色概览，磁盘容量圆环、系统活动与 AI 生态空间入口](https://raw.githubusercontent.com/Hanhan758/talos-orbit/v2.6.0/docs/screenshots/09-overview-light.png)
 

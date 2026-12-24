@@ -139,9 +139,29 @@ pub fn ai_ecosystem_apps() -> &'static [AiAppSpec] {
 /// 启发式兜底：仅识别已知 AI 关键词命名的未知桌面端应用中的标准可重建缓存子目录。
 /// 严禁触碰同目录下的任何数据库、配置、存储或记忆目录。
 const HEURISTIC_AI_KEYWORDS: &[&str] = &[
-    "ai", "gpt", "claude", "gemini", "llm", "agent", "copilot", "bot",
-    "deepseek", "qwen", "doubao", "kimi", "coze", "dify", "claw", "buddy",
-    "jan", "poe", "perplexity", "monica", "ima", "manus", "flowith",
+    "ai",
+    "gpt",
+    "claude",
+    "gemini",
+    "llm",
+    "agent",
+    "copilot",
+    "bot",
+    "deepseek",
+    "qwen",
+    "doubao",
+    "kimi",
+    "coze",
+    "dify",
+    "claw",
+    "buddy",
+    "jan",
+    "poe",
+    "perplexity",
+    "monica",
+    "ima",
+    "manus",
+    "flowith",
 ];
 
 const SAFE_ELECTRON_CACHE_SUBDIRS: &[(&str, &str)] = &[
@@ -156,7 +176,9 @@ const SAFE_ELECTRON_CACHE_SUBDIRS: &[(&str, &str)] = &[
 
 pub fn discover_heuristic_ai_caches(home_root: &Path) -> Vec<HeuristicCacheCandidate> {
     let support = home_root.join("Library/Application Support");
-    let Ok(rd) = fs::read_dir(&support) else { return Vec::new(); };
+    let Ok(rd) = fs::read_dir(&support) else {
+        return Vec::new();
+    };
 
     let known: HashSet<&str> = ai_ecosystem_apps()
         .iter()
@@ -166,12 +188,20 @@ pub fn discover_heuristic_ai_caches(home_root: &Path) -> Vec<HeuristicCacheCandi
     let mut out = Vec::new();
     for entry in rd.flatten() {
         let dir = entry.path();
-        if fs::symlink_metadata(&dir).map(|m| !m.is_dir() || m.file_type().is_symlink()).unwrap_or(true) {
+        if fs::symlink_metadata(&dir)
+            .map(|m| !m.is_dir() || m.file_type().is_symlink())
+            .unwrap_or(true)
+        {
             continue;
         }
-        let Some(raw_name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue; };
+        let Some(raw_name) = dir.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            continue;
+        };
         let lower = raw_name.to_lowercase();
-        if known.contains(lower.as_str()) || lower.starts_with("com.apple.") || lower.contains("talos") {
+        if known.contains(lower.as_str())
+            || lower.starts_with("com.apple.")
+            || lower.contains("talos")
+        {
             continue;
         }
         if !matches_ai_keyword(&lower) {
@@ -180,7 +210,10 @@ pub fn discover_heuristic_ai_caches(home_root: &Path) -> Vec<HeuristicCacheCandi
         let app_slug = slugify(&lower);
         for &(sub, label) in SAFE_ELECTRON_CACHE_SUBDIRS {
             let sub_path = dir.join(sub);
-            if fs::symlink_metadata(&sub_path).map(|m| m.is_dir() && !m.file_type().is_symlink()).unwrap_or(false) {
+            if fs::symlink_metadata(&sub_path)
+                .map(|m| m.is_dir() && !m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
                 out.push(HeuristicCacheCandidate {
                     app_id: format!("heuristic-{app_slug}"),
                     display_name: raw_name.clone(),
@@ -232,19 +265,45 @@ mod tests {
     #[test]
     fn json_registry_loads_and_passes_strict_schema_invariants() {
         let apps = ai_ecosystem_apps();
-        assert!(apps.len() >= 60, "expected >= 60 AI tools in registry, got {}", apps.len());
+        assert!(
+            apps.len() >= 60,
+            "expected >= 60 AI tools in registry, got {}",
+            apps.len()
+        );
 
         let mut app_ids = HashSet::new();
         let mut rule_ids = HashSet::new();
         for app in apps {
-            assert!(!app.app_id.is_empty() && !app.display_name.is_empty() && !app.vendor.is_empty());
-            assert!(app_ids.insert(app.app_id.as_str()), "duplicate app_id: {}", app.app_id);
+            assert!(
+                !app.app_id.is_empty() && !app.display_name.is_empty() && !app.vendor.is_empty()
+            );
+            assert!(
+                app_ids.insert(app.app_id.as_str()),
+                "duplicate app_id: {}",
+                app.app_id
+            );
             assert!(!app.rules.is_empty(), "app {} has no rules", app.app_id);
             for rule in &app.rules {
-                assert!(rule_ids.insert(rule.rule_id.as_str()), "duplicate rule_id: {}", rule.rule_id);
-                assert!(!rule.rel_path.is_empty() && !rule.rel_path.starts_with('/'), "rule {} must be relative", rule.rule_id);
-                assert!(!rule.rel_path.contains(".."), "rule {} must not escape home", rule.rule_id);
-                assert!(!rule.title.is_empty() && !rule.plain_hint.is_empty(), "rule {} missing user text", rule.rule_id);
+                assert!(
+                    rule_ids.insert(rule.rule_id.as_str()),
+                    "duplicate rule_id: {}",
+                    rule.rule_id
+                );
+                assert!(
+                    !rule.rel_path.is_empty() && !rule.rel_path.starts_with('/'),
+                    "rule {} must be relative",
+                    rule.rule_id
+                );
+                assert!(
+                    !rule.rel_path.contains(".."),
+                    "rule {} must not escape home",
+                    rule.rule_id
+                );
+                assert!(
+                    !rule.title.is_empty() && !rule.plain_hint.is_empty(),
+                    "rule {} missing user text",
+                    rule.rule_id
+                );
             }
         }
     }

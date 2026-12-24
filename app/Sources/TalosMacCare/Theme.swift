@@ -39,6 +39,7 @@ struct TalosTheme {
     }
 
     func color(_ key: String, fallback: Color) -> Color { tokens[key] ?? fallback }
+    var loadedTokenCount: Int { tokens.count }
 
     var canvas: Color { color("surface-canvas", fallback: Color(nsColor: .windowBackgroundColor)) }
     var sidebar: Color { color("surface-sidebar", fallback: canvas) }

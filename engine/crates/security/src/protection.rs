@@ -53,7 +53,9 @@ pub fn custom_matches(path: &Path, custom: &[String]) -> bool {
 }
 
 fn entry_reason(path: &Path) -> Option<&'static str> {
-    if path.file_name().is_some_and(no_scan_name) {return Some("私密目录不参与扫描或清理。")}
+    if path.file_name().is_some_and(no_scan_name) {
+        return Some("私密目录不参与扫描或清理。");
+    }
     let name = path.file_name()?.to_string_lossy().to_lowercase();
     let n = name.as_str();
     let parent_is = |want: &str| {
@@ -231,12 +233,31 @@ fn entry_reason(path: &Path) -> Option<&'static str> {
 /// 用于已经在进行的目录遍历。先对遍历根调用 reason，再检查每个下级条目。
 /// 这些根目录不仅禁止清理，也不进入或返回其路径。普通只读保护项仍能统计容量。
 pub fn no_scan_name(name: &std::ffi::OsStr) -> bool {
-    let s=name.to_string_lossy().to_lowercase();
-    matches!(s.as_str(),".ssh"|".aws"|".gnupg"|"keychains"|".talos-private"|"customers"|"sanctum"|"mail"|"messages"|"cloudstorage"|"mobile documents"|"credentials"|"secrets"|"private-vault"|"个人档案"|"客户")
-        || s.contains("confidential") || s.contains("sanctum.ontos") || s.starts_with("sanctum.")
+    let s = name.to_string_lossy().to_lowercase();
+    matches!(
+        s.as_str(),
+        ".ssh"
+            | ".aws"
+            | ".gnupg"
+            | "keychains"
+            | ".talos-private"
+            | "customers"
+            | "sanctum"
+            | "mail"
+            | "messages"
+            | "cloudstorage"
+            | "mobile documents"
+            | "credentials"
+            | "secrets"
+            | "private-vault"
+            | "个人档案"
+            | "客户"
+    ) || s.contains("confidential")
+        || s.contains("sanctum.ontos")
+        || s.starts_with("sanctum.")
 }
 pub fn no_scan(path: &Path) -> bool {
-    path.components().any(|c|no_scan_name(c.as_os_str()))
+    path.components().any(|c| no_scan_name(c.as_os_str()))
 }
 pub fn is_protected_entry(path: &Path) -> bool {
     entry_reason(path).is_some()
@@ -533,7 +554,10 @@ mod tests {
             assert!(builtin_matches(Path::new(abs), home), "missed {abs}");
         }
         for abs in ["/usr/localfoo/bar", "/opt/homebrew-other/bin"] {
-            assert!(!builtin_matches(Path::new(abs), home), "overprotected {abs}");
+            assert!(
+                !builtin_matches(Path::new(abs), home),
+                "overprotected {abs}"
+            );
         }
         for name in [
             ".gemini/tmp/proj/logs.json",

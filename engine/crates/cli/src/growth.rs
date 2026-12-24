@@ -651,17 +651,16 @@ mod tests {
     #[test]
     fn old_iso_dates_migrate_and_expire_by_calendar_day() {
         let t = tempfile::tempdir().unwrap();
-        let dir=ensure_private_dir(&t.path().join("growth")).unwrap();
-        let p=dir.join(format!("{}.json","1".repeat(64)));
-        let old=json!({"first":null,"daily":[{"day":"2026-11-01","at":11,"values":{"private-label":8}},{"day":"2026-12-16","at":16,"values":{"recent-label":22}}]});
-        secure_write(&p,old.to_string().as_bytes()).unwrap();
-        let day=time::macros::date!(2026-12-17);
-        maintain(&dir,&[3;32],day,7).unwrap();
-        let bytes=secure_read(&p).unwrap();
-        let migrated:History=serde_json::from_slice(&bytes).unwrap();
-        assert!(migrated.encoded && migrated.daily.len()==1);
-        assert_eq!(migrated.daily[0].values.values().copied().sum::<u64>(),22);
+        let dir = ensure_private_dir(&t.path().join("growth")).unwrap();
+        let p = dir.join(format!("{}.json", "1".repeat(64)));
+        let old = json!({"first":null,"daily":[{"day":"2026-11-01","at":11,"values":{"private-label":8}},{"day":"2026-12-16","at":16,"values":{"recent-label":22}}]});
+        secure_write(&p, old.to_string().as_bytes()).unwrap();
+        let day = time::macros::date!(2026 - 12 - 17);
+        maintain(&dir, &[3; 32], day, 7).unwrap();
+        let bytes = secure_read(&p).unwrap();
+        let migrated: History = serde_json::from_slice(&bytes).unwrap();
+        assert!(migrated.encoded && migrated.daily.len() == 1);
+        assert_eq!(migrated.daily[0].values.values().copied().sum::<u64>(), 22);
         assert!(!String::from_utf8(bytes).unwrap().contains("label"));
     }
-
 }

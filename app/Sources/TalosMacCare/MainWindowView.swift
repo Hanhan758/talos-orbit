@@ -333,6 +333,7 @@ struct SettingsView: View {
     @ObservedObject var state: AppState
     @State private var clearGrowth = false
     @State private var shorterPeriod: Int?
+    @State private var showPrivacyWhitepaper = false
     private var t: TalosTheme { state.theme }
 
     var body: some View {
@@ -379,6 +380,7 @@ struct SettingsView: View {
                     }
                 }
                 safetySection
+                permissionBoundarySection
                 DisclosureGroup {
                     Text("通过 Homebrew 安装后，可在终端使用 orbit。").padding(.top, 8)
                     Text("brew tap Hanhan758/talos-orbit https://github.com/Hanhan758/talos-orbit && brew install --cask talos-orbit")
@@ -402,6 +404,9 @@ struct SettingsView: View {
                 }
             }
             .padding(OrbitSpace.s16).frame(maxWidth: 1040)
+        }
+        .sheet(isPresented: $showPrivacyWhitepaper) {
+            PrivacyWhitepaperSheet(theme: t)
         }
     }
 
@@ -517,6 +522,11 @@ struct SettingsView: View {
                         } catch { state.bannerError = error.localizedDescription }
                     }
                 }
+                row("联动 TALOS Halo 桌宠提醒", "检测到脱离宿主的孤儿监听端口、超过 5 GB 可安全释放缓存或维护操作完成时，经同 UID 本机 Unix Socket 单向通知 Halo 桌宠（零网络通信）。") {
+                    Toggle("联动 TALOS Halo 桌宠提醒", isOn: $state.haloPulseEnabled)
+                        .toggleStyle(.switch)
+                        .labelsHidden()
+                }
             }
             ForEach(state.customProtectedPaths, id: \.self) { path in
                 HStack(spacing: 8) {
@@ -529,6 +539,113 @@ struct SettingsView: View {
             }
 
         }
+    }
+
+    private var permissionBoundarySection: some View {
+        section("权限与安全降级边界", icon: "hand.raised.shield") {
+            HStack(alignment: .center, spacing: OrbitSpace.s12) {
+                Text("Orbit 不安装后台特权守护进程，也不会在启动或打开设置页时被动探测 ~/Documents。未开启以下扩展权限时，概览、AI 生态管家、常规缓存清理、端口雷达与 orbit mcp 均 100% 照常可用。")
+                    .font(.callout)
+                    .foregroundStyle(t.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                HStack(spacing: OrbitSpace.s8) {
+                    Button {
+                        state.refreshPermissionStatus()
+                    } label: {
+                        Label("刷新状态", systemImage: "arrow.clockwise")
+                    }
+                    Button {
+                        openPrivacyWhitepaper()
+                    } label: {
+                        Label("查看隐私与安全白皮书", systemImage: "doc.text.magnifyingglass")
+                    }
+                }
+                .fixedSize()
+            }
+
+            VStack(spacing: OrbitSpace.s12) {
+                permissionItemCard(
+                    title: "完全磁盘访问",
+                    statusTitle: state.hasFullDiskAccess ? "已授权" : "按需降级",
+                    statusSymbol: state.hasFullDiskAccess ? "checkmark.circle" : "shield.lefthalf.filled",
+                    statusPositive: state.hasFullDiskAccess,
+                    purpose: "支撑功能：扫描受 macOS TCC 保护的系统容器缓存（如 ~/Library/Safari、~/Library/Mail）与完整磁盘地图。",
+                    degradation: "未授权降级：自动跳过受限容器并标注权限缺口数量；概览、AI 生态管家、常规缓存清理、端口雷达与 orbit mcp 100% 照常可用。",
+                    buttonTitle: state.hasFullDiskAccess ? "系统设置（闲置可回收）…" : "打开系统设置…",
+                    paneAnchor: "Privacy_AllFiles"
+                )
+
+                permissionItemCard(
+                    title: "文稿目录访问",
+                    statusTitle: "按需请求 · 不被动探测",
+                    statusSymbol: "folder.badge.questionmark",
+                    statusPositive: false,
+                    purpose: "支撑功能：仅在「更新中心」核对 ~/Documents 下本地工程版本，或你主动选择文稿目录执行存储体检时使用。",
+                    degradation: "未授权降级：仅跳过文稿目录内的本地工程比对；系统、应用与全局工具更新检查，以及概览、AI 生态管家、常规缓存清理、端口雷达与 orbit mcp 100% 照常可用。",
+                    buttonTitle: "管理或回收权限…",
+                    paneAnchor: "Privacy_FilesAndFolders"
+                )
+
+                permissionItemCard(
+                    title: "应用管理 / 单次管理员授权",
+                    statusTitle: "按需授权 · 闲置可回收",
+                    statusSymbol: "app.badge.checkmark",
+                    statusPositive: false,
+                    purpose: "支撑功能：确认卸载或替换 /Applications 下受保护应用包，或更新系统级全局 npm 包（缺少写入权限时支持在访达显示已核验候选包手动替换）。",
+                    degradation: "未授权降级：所有只读体检、用户级缓存清理、AI 生态管家、端口雷达与 orbit mcp 100% 照常可用；完成升级后可随时在系统设置关闭授权。",
+                    buttonTitle: "管理或回收权限…",
+                    paneAnchor: "Privacy_AppBundles"
+                )
+            }
+        }
+    }
+
+    private func permissionItemCard(
+        title: String,
+        statusTitle: String,
+        statusSymbol: String,
+        statusPositive: Bool,
+        purpose: String,
+        degradation: String,
+        buttonTitle: String,
+        paneAnchor: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: OrbitSpace.s8) {
+            HStack(spacing: OrbitSpace.s8) {
+                Text(title).fontWeight(.semibold)
+                Label(statusTitle, systemImage: statusSymbol)
+                    .font(.system(size: TalosTheme.typeLabelSm, weight: .medium))
+                    .foregroundStyle(statusPositive ? t.success : t.textSecondary)
+                    .padding(.horizontal, OrbitSpace.s8)
+                    .padding(.vertical, OrbitSpace.s4)
+                    .background(statusPositive ? t.successSurface : t.sunken, in: Capsule())
+                Spacer(minLength: 0)
+                Button(buttonTitle) {
+                    state.openSystemPrivacyPane(paneAnchor)
+                }
+                .controlSize(.small)
+            }
+            Text(purpose)
+                .font(.callout)
+                .foregroundStyle(t.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(degradation)
+                .font(.callout)
+                .foregroundStyle(t.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(OrbitSpace.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(t.well.opacity(0.55), in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl, style: .continuous))
+    }
+
+    private func openPrivacyWhitepaper() {
+        if let url = OrbitPermissionBoundary.locatePrivacyWhitepaperURL(),
+           NSWorkspace.shared.open(url) {
+            return
+        }
+        showPrivacyWhitepaper = true
     }
 
     private func section<Content: View>(_ title: String, icon: String, @ViewBuilder content: () -> Content) -> some View {
@@ -580,6 +697,58 @@ private struct OrbitInfoButton: View {
             Text(detail).font(.callout).fixedSize(horizontal: false, vertical: true)
                 .padding(OrbitSpace.s16).frame(width: 272, alignment: .leading)
         }
+    }
+}
+
+private struct PrivacyWhitepaperSheet: View {
+    let theme: TalosTheme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: OrbitSpace.s16) {
+            HStack {
+                Label("TALOS Orbit 隐私与安全白皮书摘要", systemImage: "hand.raised.shield")
+                    .font(.system(size: TalosTheme.typeTitleLg, weight: .semibold))
+                Spacer()
+                Button("关闭") { dismiss() }
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: OrbitSpace.s12) {
+                    summaryBlock(
+                        "1. 零账号、零遥测、零会话正文外传",
+                        "无需登录账号，无统计埋点或崩溃上报；AI 对话正文、提示词、环境变量与本机绝对路径清单绝不外传。"
+                    )
+                    summaryBlock(
+                        "2. 最小化本地采集与进程隐私边界",
+                        "AI 目录按三态规则硬保护记忆库、凭据与模型权重；ai-depth 仅本地统计媒体占比不导出正文；端口雷达仅读取定长 PROC_PIDTASKALLINFO 与可执行文件基名，绝不调用 KERN_PROCARGS2 读取命令行参数或环境变量；容量历史目录名经本机密钥代号化保存。"
+                    )
+                    summaryBlock(
+                        "3. 唯一可见联网边界",
+                        "仅在主动打开「更新中心」或运行 orbit updates 查询固定公开源版本及确认下载经摘要与签名核验的安装包时联网；orbit mcp 与其余全部诊断清理功能全程离线。"
+                    )
+                    summaryBlock(
+                        "4. 优雅降级与本地私有状态",
+                        "未授予完全磁盘访问、文稿目录或应用管理权限时，概览、AI 生态管家、常规缓存清理、端口雷达与 orbit mcp 100% 照常可用。本地私有状态仅存于 ~/Library/Application Support/TALOS Orbit/private（权限 0700）。"
+                    )
+                }
+            }
+        }
+        .padding(OrbitSpace.s24)
+        .frame(width: 560, height: 460)
+        .foregroundStyle(theme.textPrimary)
+    }
+
+    private func summaryBlock(_ heading: String, _ bodyText: String) -> some View {
+        VStack(alignment: .leading, spacing: OrbitSpace.s4) {
+            Text(heading).fontWeight(.semibold)
+            Text(bodyText)
+                .font(.callout)
+                .foregroundStyle(theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(OrbitSpace.s12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.sunken, in: RoundedRectangle(cornerRadius: TalosTheme.radiusControl, style: .continuous))
     }
 }
 

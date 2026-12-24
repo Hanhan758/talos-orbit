@@ -96,6 +96,50 @@ struct PortProcess: Identifiable {
 
     var endpoints: [String] { listeners.map(\.endpointTitle) }
 
+    var isOrphan: Bool { listeners.contains(where: \.isOrphan) }
+
+    var childCount: Int { listeners.map(\.childCount).max() ?? 0 }
+
+    var hostSummary: String? {
+        if let label = listeners.compactMap(\.hostLabel).first(where: { !$0.isEmpty }) {
+            return label
+        }
+        return isOrphan ? "脱离宿主的孤儿节点" : nil
+    }
+
+    var chainSummary: String? {
+        guard !first.parentChain.isEmpty else { return nil }
+        var names: [String] = []
+        for hop in first.parentChain.reversed() where !hop.name.isEmpty {
+            if names.last?.caseInsensitiveCompare(hop.name) != .orderedSame {
+                names.append(hop.name)
+            }
+        }
+        if names.count > 2 {
+            names = Array(names.suffix(2))
+        }
+        if names.last?.caseInsensitiveCompare(first.processName) != .orderedSame {
+            names.append(first.processName)
+        }
+        return names.count >= 2 ? names.joined(separator: " → ") : names.first
+    }
+
+    var attributionSummary: String? {
+        switch (hostSummary, chainSummary) {
+        case (let host?, let chain?):
+            if isOrphan {
+                return "\(host) · \(chain)"
+            }
+            return "\(host) · \(chain)"
+        case (let host?, nil):
+            return host
+        case (nil, let chain?):
+            return chain
+        case (nil, nil):
+            return nil
+        }
+    }
+
     static func groups(_ items: [DevPortEntry]) -> [Self] {
         Dictionary(grouping: items, by: \.pid).compactMap { pid, entries -> Self? in
             let ordered = entries.sorted { ($0.port, $0.address, $0.family ?? "") < ($1.port, $1.address, $1.family ?? "") }
@@ -109,10 +153,23 @@ struct PortProcess: Identifiable {
     }
 
     func matches(_ query: String) -> Bool {
-        query.isEmpty || String(id).contains(query) || listeners.contains {
-            $0.processName.localizedCaseInsensitiveContains(query)
-                || $0.category.localizedCaseInsensitiveContains(query)
-                || "\($0.address):\($0.port)".localizedCaseInsensitiveContains(query)
+        if query.isEmpty || String(id).contains(query) { return true }
+        if isOrphan && ("孤儿节点".localizedCaseInsensitiveContains(query)
+            || "脱离宿主".localizedCaseInsensitiveContains(query)
+            || "orphan".localizedCaseInsensitiveContains(query)) {
+            return true
+        }
+        if let host = hostSummary, host.localizedCaseInsensitiveContains(query) {
+            return true
+        }
+        return listeners.contains { entry in
+            entry.processName.localizedCaseInsensitiveContains(query)
+                || entry.category.localizedCaseInsensitiveContains(query)
+                || "\(entry.address):\(entry.port)".localizedCaseInsensitiveContains(query)
+                || (entry.hostLabel?.localizedCaseInsensitiveContains(query) == true)
+                || entry.parentChain.contains {
+                    $0.name.localizedCaseInsensitiveContains(query) || String($0.pid).contains(query)
+                }
         }
     }
 }

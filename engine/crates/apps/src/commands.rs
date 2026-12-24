@@ -97,9 +97,9 @@ pub(super) fn clean_command(path: &Path) -> Command {
     cmd
 }
 pub(super) fn brew_command(path: &Path) -> Command {
-    let mut cmd=clean_command(path);
-    cmd.env("HOMEBREW_NO_INSTALL_CLEANUP","1")
-        .env("HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK","1");
+    let mut cmd = clean_command(path);
+    cmd.env("HOMEBREW_NO_INSTALL_CLEANUP", "1")
+        .env("HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK", "1");
     cmd
 }
 
@@ -150,9 +150,11 @@ fn bound(plan: &Value, report: &Value, formula: bool) -> bool {
         return false;
     };
     if (!formula && versions.len() != 1)
-        || versions.iter().filter(|v| **v==from).count()!=1
-        || versions.iter().any(|v|v.as_str().is_none_or(str::is_empty))
-        || (formula && updates::compare(from,to)!=Some(std::cmp::Ordering::Less))
+        || versions.iter().filter(|v| **v == from).count() != 1
+        || versions
+            .iter()
+            .any(|v| v.as_str().is_none_or(str::is_empty))
+        || (formula && updates::compare(from, to) != Some(std::cmp::Ordering::Less))
         || from == to
         || from.is_empty()
         || to.is_empty()
@@ -269,14 +271,23 @@ pub fn execute_update_checked(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let active = |expected:&str| !formula || brew.parent().and_then(Path::parent).is_some_and(|prefix|
-        updates::active_version(prefix,token.rsplit('/').next().unwrap_or_default(),&[]).as_deref()==Some(expected));
+    let active = |expected: &str| {
+        !formula
+            || brew.parent().and_then(Path::parent).is_some_and(|prefix| {
+                updates::active_version(prefix, token.rsplit('/').next().unwrap_or_default(), &[])
+                    .as_deref()
+                    == Some(expected)
+            })
+    };
     if !installed(&before, token, from) || !active(from) {
         return ret(Skipped, "当前安装版本与确认计划不符，已跳过。", true);
     }
     let mut app_names = vec![];
     if !formula {
-        if !plan["updateId"].as_str().is_some_and(|id|updates::verify_app(&brew,token,id,from)) {
+        if !plan["updateId"]
+            .as_str()
+            .is_some_and(|id| updates::verify_app(&brew, token, id, from))
+        {
             return ret(Skipped, "实际应用或版本与计划不符，请重新检查。", true);
         }
         let data = match run(&["info", "--json=v2", "--cask", "--", token], 30, false) {
@@ -345,9 +356,16 @@ pub fn execute_update_checked(
         return r;
     }
     match run(&list, 30, true) {
-        Ok(data) if installed(&data, token, to) && active(to) && (formula ||
-            plan["updateId"].as_str().is_some_and(|id|updates::verify_app(&brew,token,id,to))) =>
-            ret(Success, "已核实实际安装版本。", true),
+        Ok(data)
+            if installed(&data, token, to)
+                && active(to)
+                && (formula
+                    || plan["updateId"]
+                        .as_str()
+                        .is_some_and(|id| updates::verify_app(&brew, token, id, to))) =>
+        {
+            ret(Success, "已核实实际安装版本。", true)
+        }
         Ok(_) => ret(Partial, "命令已返回，但安装版本与预期不一致。", true),
         Err(r) => r,
     }
@@ -358,14 +376,14 @@ mod tests {
     use super::*;
     #[test]
     fn one_active_formula_can_have_several_installed_kegs() {
-        let mut plan=json!({"token":"demo","currentVersion":"2.1","targetVersion":"2.2","installedVersions":["2.0","2.1"]});
-        let mut report=json!({"formulae":[{"name":"demo","installed_versions":["2.0","2.1"],"current_version":"2.2"}]});
-        assert!(bound(&plan,&report,true));
-        report["formulae"][0]["installed_versions"]=json!(["2.1"]);
-        assert!(!bound(&plan,&report,true));
-        report["formulae"][0]["installed_versions"]=json!(["2.0","2.1"]);
-        plan["currentVersion"]=json!("2.9");
-        assert!(!bound(&plan,&report,true));
+        let mut plan = json!({"token":"demo","currentVersion":"2.1","targetVersion":"2.2","installedVersions":["2.0","2.1"]});
+        let mut report = json!({"formulae":[{"name":"demo","installed_versions":["2.0","2.1"],"current_version":"2.2"}]});
+        assert!(bound(&plan, &report, true));
+        report["formulae"][0]["installed_versions"] = json!(["2.1"]);
+        assert!(!bound(&plan, &report, true));
+        report["formulae"][0]["installed_versions"] = json!(["2.0", "2.1"]);
+        plan["currentVersion"] = json!("2.9");
+        assert!(!bound(&plan, &report, true));
     }
     #[test]
     fn target_and_installed_version_are_both_required() {

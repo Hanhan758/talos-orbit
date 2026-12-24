@@ -18,7 +18,16 @@ use talos_protocol::{ExecutionItemResult, ItemStatus, PlanItem};
 use talos_security::fs_guard::{capture_snapshot, verify_snapshot};
 use talos_security::protection;
 
-type RuleTuple = (&'static str, &'static str, &'static str, &'static str, &'static str, bool, bool, &'static str);
+type RuleTuple = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    bool,
+    bool,
+    &'static str,
+);
 
 struct CleanJob {
     path: PathBuf,
@@ -34,26 +43,197 @@ struct CleanJob {
 /// 开发者工具与系统应用基础规则（AI 生态规则已收敛至 `registry::AI_ECOSYSTEM_APPS` 单一事实源）
 const DEV_AND_SYSTEM_RULES: &[RuleTuple] = &[
     // 1. 开发者工具与容器缓存
-    ("xcode-derived", "开发者工具缓存", "Xcode", "Xcode DerivedData", "Library/Developer/Xcode/DerivedData", false, true, "编译中间索引，可完全重编。"),
-    ("xcode-sim-cache", "开发者工具缓存", "Xcode", "CoreSimulator 缓存", "Library/Developer/CoreSimulator/Caches", false, true, "模拟器运行镜像缓存，可安全重建。"),
-    ("xcode-ios-support", "开发者工具缓存", "Xcode", "Xcode iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", false, false, "旧版真机调试符号（体积巨大），按需勾选清理。"),
-    ("xcode-archives", "开发者工具缓存", "Xcode", "Xcode Archives 归档", "Library/Developer/Xcode/Archives", false, false, "历史打包归档，默认不勾选，请确认无需回溯后再清理。"),
-    ("docker-logs", "开发者工具缓存", "Docker", "Docker Desktop 运行日志", "Library/Containers/com.docker.docker/Data/log", false, true, "容器引擎运行日志，不影响镜像与数据卷。"),
-    ("cargo-cache", "开发者工具缓存", "Rust", "Cargo 下载缓存", ".cargo/registry/cache", true, true, "crate 压缩包缓存，可自动重拉。"),
-    ("npm-cache", "开发者工具缓存", "Node", "npm 缓存", ".npm/_cacache", true, true, "npm 本地缓存。"),
-    ("pnpm-cache", "开发者工具缓存", "Node", "pnpm 缓存", "Library/Caches/pnpm", true, true, "pnpm 临时缓存。"),
-    ("yarn-cache", "开发者工具缓存", "Node", "Yarn 缓存", "Library/Caches/Yarn", true, true, "Yarn 本地包缓存。"),
-    ("bun-cache", "开发者工具缓存", "Node", "Bun 缓存", ".bun/install/cache", true, true, "Bun 包下载缓存。"),
-    ("pip-cache", "开发者工具缓存", "Python", "pip 缓存", "Library/Caches/pip", true, true, "Python wheel 缓存。"),
-    ("uv-cache", "开发者工具缓存", "Python", "uv 缓存", "Library/Caches/uv", true, true, "uv 包管理器缓存。"),
-    ("homebrew-cache", "开发者工具缓存", "Homebrew", "Homebrew 缓存", "Library/Caches/Homebrew", true, true, "已下载安装包缓存。"),
-    ("cocoapods-cache", "开发者工具缓存", "Apple / iOS", "CocoaPods 缓存", "Library/Caches/CocoaPods", true, true, "Pod 依赖下载缓存，可自动重拉。"),
-    ("gradle-cache", "开发者工具缓存", "JVM", "Gradle 构建缓存", ".gradle/caches", false, false, "Gradle 本地依赖与构建缓存，按需清理。"),
-    ("go-build", "开发者工具缓存", "Go", "Go 编译缓存", "Library/Caches/go-build", true, true, "Go 编译产物缓存。"),
+    (
+        "xcode-derived",
+        "开发者工具缓存",
+        "Xcode",
+        "Xcode DerivedData",
+        "Library/Developer/Xcode/DerivedData",
+        false,
+        true,
+        "编译中间索引，可完全重编。",
+    ),
+    (
+        "xcode-sim-cache",
+        "开发者工具缓存",
+        "Xcode",
+        "CoreSimulator 缓存",
+        "Library/Developer/CoreSimulator/Caches",
+        false,
+        true,
+        "模拟器运行镜像缓存，可安全重建。",
+    ),
+    (
+        "xcode-ios-support",
+        "开发者工具缓存",
+        "Xcode",
+        "Xcode iOS DeviceSupport",
+        "Library/Developer/Xcode/iOS DeviceSupport",
+        false,
+        false,
+        "旧版真机调试符号（体积巨大），按需勾选清理。",
+    ),
+    (
+        "xcode-archives",
+        "开发者工具缓存",
+        "Xcode",
+        "Xcode Archives 归档",
+        "Library/Developer/Xcode/Archives",
+        false,
+        false,
+        "历史打包归档，默认不勾选，请确认无需回溯后再清理。",
+    ),
+    (
+        "docker-logs",
+        "开发者工具缓存",
+        "Docker",
+        "Docker Desktop 运行日志",
+        "Library/Containers/com.docker.docker/Data/log",
+        false,
+        true,
+        "容器引擎运行日志，不影响镜像与数据卷。",
+    ),
+    (
+        "cargo-cache",
+        "开发者工具缓存",
+        "Rust",
+        "Cargo 下载缓存",
+        ".cargo/registry/cache",
+        true,
+        true,
+        "crate 压缩包缓存，可自动重拉。",
+    ),
+    (
+        "npm-cache",
+        "开发者工具缓存",
+        "Node",
+        "npm 缓存",
+        ".npm/_cacache",
+        true,
+        true,
+        "npm 本地缓存。",
+    ),
+    (
+        "pnpm-cache",
+        "开发者工具缓存",
+        "Node",
+        "pnpm 缓存",
+        "Library/Caches/pnpm",
+        true,
+        true,
+        "pnpm 临时缓存。",
+    ),
+    (
+        "yarn-cache",
+        "开发者工具缓存",
+        "Node",
+        "Yarn 缓存",
+        "Library/Caches/Yarn",
+        true,
+        true,
+        "Yarn 本地包缓存。",
+    ),
+    (
+        "bun-cache",
+        "开发者工具缓存",
+        "Node",
+        "Bun 缓存",
+        ".bun/install/cache",
+        true,
+        true,
+        "Bun 包下载缓存。",
+    ),
+    (
+        "pip-cache",
+        "开发者工具缓存",
+        "Python",
+        "pip 缓存",
+        "Library/Caches/pip",
+        true,
+        true,
+        "Python wheel 缓存。",
+    ),
+    (
+        "uv-cache",
+        "开发者工具缓存",
+        "Python",
+        "uv 缓存",
+        "Library/Caches/uv",
+        true,
+        true,
+        "uv 包管理器缓存。",
+    ),
+    (
+        "homebrew-cache",
+        "开发者工具缓存",
+        "Homebrew",
+        "Homebrew 缓存",
+        "Library/Caches/Homebrew",
+        true,
+        true,
+        "已下载安装包缓存。",
+    ),
+    (
+        "cocoapods-cache",
+        "开发者工具缓存",
+        "Apple / iOS",
+        "CocoaPods 缓存",
+        "Library/Caches/CocoaPods",
+        true,
+        true,
+        "Pod 依赖下载缓存，可自动重拉。",
+    ),
+    (
+        "gradle-cache",
+        "开发者工具缓存",
+        "JVM",
+        "Gradle 构建缓存",
+        ".gradle/caches",
+        false,
+        false,
+        "Gradle 本地依赖与构建缓存，按需清理。",
+    ),
+    (
+        "go-build",
+        "开发者工具缓存",
+        "Go",
+        "Go 编译缓存",
+        "Library/Caches/go-build",
+        true,
+        true,
+        "Go 编译产物缓存。",
+    ),
     // 2. 系统与应用缓存（兜底）
-    ("chrome-cache", "系统与应用缓存", "浏览器", "Chrome 缓存", "Library/Caches/Google/Chrome", true, true, "网页缓存，不影响书签与登录。"),
-    ("user-caches", "系统与应用缓存", "应用缓存", "用户应用缓存", "Library/Caches", false, false, "应用运行缓存，移入废纸篓可重建。"),
-    ("user-logs", "系统与应用缓存", "应用日志", "用户应用日志", "Library/Logs", false, true, "应用运行日志，可安全移入废纸篓。"),
+    (
+        "chrome-cache",
+        "系统与应用缓存",
+        "浏览器",
+        "Chrome 缓存",
+        "Library/Caches/Google/Chrome",
+        true,
+        true,
+        "网页缓存，不影响书签与登录。",
+    ),
+    (
+        "user-caches",
+        "系统与应用缓存",
+        "应用缓存",
+        "用户应用缓存",
+        "Library/Caches",
+        false,
+        false,
+        "应用运行缓存，移入废纸篓可重建。",
+    ),
+    (
+        "user-logs",
+        "系统与应用缓存",
+        "应用日志",
+        "用户应用日志",
+        "Library/Logs",
+        false,
+        true,
+        "应用运行日志，可安全移入废纸篓。",
+    ),
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,7 +284,13 @@ fn path_key(path: &Path) -> PathBuf {
 /// 专用规则优先。按不区分大小写（APFS 语义）去重，通用规则不再把子项的父目录整包列入。
 fn push_candidate(jobs: &mut Vec<CleanJob>, seen: &mut HashSet<PathBuf>, job: CleanJob) {
     let key = path_key(&job.path);
-    if seen.contains(&key) || seen.iter().any(|q| q.starts_with(&key) || key.starts_with(q)) { return; }
+    if seen.contains(&key)
+        || seen
+            .iter()
+            .any(|q| q.starts_with(&key) || key.starts_with(q))
+    {
+        return;
+    }
     seen.insert(key);
     jobs.push(job);
 }
@@ -125,12 +311,20 @@ pub fn scan_clean_candidates_with_protected(
 
     // 1. 全量 AI 生态声明式规则（来自 ai-ecosystem.json，仅收集非红区规则）
     for app in ai_ecosystem_apps() {
-        if cancelled.load(Ordering::SeqCst) { break; }
+        if cancelled.load(Ordering::SeqCst) {
+            break;
+        }
         for rule in &app.rules {
-            if rule.tier.is_protected() { continue; }
+            if rule.tier.is_protected() {
+                continue;
+            }
             let target = home_root.join(&rule.rel_path);
-            let Ok(meta) = fs::symlink_metadata(&target) else { continue };
-            if meta.file_type().is_symlink() { continue; }
+            let Ok(meta) = fs::symlink_metadata(&target) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
             let meta_val = json!({
                 "ruleId": rule.rule_id,
                 "appId": app.app_id,
@@ -140,33 +334,51 @@ pub fn scan_clean_candidates_with_protected(
             });
             if rule.whole_dir {
                 if protection::reason(&target, home_root, custom_protected).is_none() {
-                    push_candidate(&mut jobs, &mut seen, CleanJob {
-                        path: target,
-                        full_title: rule.title.clone(),
-                        rule_id: rule.rule_id.clone(),
-                        group: "智能体开发缓存",
-                        category: app.category.label(),
-                        reason: rule.plain_hint.clone(),
-                        default_selected: rule.tier.default_selected(),
-                        metadata: meta_val,
-                    });
+                    push_candidate(
+                        &mut jobs,
+                        &mut seen,
+                        CleanJob {
+                            path: target,
+                            full_title: rule.title.clone(),
+                            rule_id: rule.rule_id.clone(),
+                            group: "智能体开发缓存",
+                            category: app.category.label(),
+                            reason: rule.plain_hint.clone(),
+                            default_selected: rule.tier.default_selected(),
+                            metadata: meta_val,
+                        },
+                    );
                 }
             } else if let Ok(rd) = fs::read_dir(&target) {
                 for entry in rd.flatten() {
                     let child = entry.path();
-                    if protection::reason(&child, home_root, custom_protected).is_some() { continue; }
-                    if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
-                    let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    push_candidate(&mut jobs, &mut seen, CleanJob {
-                        path: child,
-                        full_title: format!("{} · {name}", rule.title),
-                        rule_id: rule.rule_id.clone(),
-                        group: "智能体开发缓存",
-                        category: app.category.label(),
-                        reason: rule.plain_hint.clone(),
-                        default_selected: rule.tier.default_selected(),
-                        metadata: meta_val.clone(),
-                    });
+                    if protection::reason(&child, home_root, custom_protected).is_some() {
+                        continue;
+                    }
+                    if fs::symlink_metadata(&child)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    let name = child
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    push_candidate(
+                        &mut jobs,
+                        &mut seen,
+                        CleanJob {
+                            path: child,
+                            full_title: format!("{} · {name}", rule.title),
+                            rule_id: rule.rule_id.clone(),
+                            group: "智能体开发缓存",
+                            category: app.category.label(),
+                            reason: rule.plain_hint.clone(),
+                            default_selected: rule.tier.default_selected(),
+                            metadata: meta_val.clone(),
+                        },
+                    );
                 }
             }
         }
@@ -175,7 +387,9 @@ pub fn scan_clean_candidates_with_protected(
     // 2. 未知 AI 桌面端启发式安全缓存兜底
     if !cancelled.load(Ordering::SeqCst) {
         for cand in discover_heuristic_ai_caches(home_root) {
-            if protection::reason(&cand.path, home_root, custom_protected).is_some() { continue; }
+            if protection::reason(&cand.path, home_root, custom_protected).is_some() {
+                continue;
+            }
             let meta_val = json!({
                 "ruleId": cand.rule_id,
                 "appId": cand.app_id,
@@ -184,88 +398,143 @@ pub fn scan_clean_candidates_with_protected(
                 "plainHint": cand.plain_hint,
                 "heuristic": true,
             });
-            push_candidate(&mut jobs, &mut seen, CleanJob {
-                path: cand.path,
-                full_title: cand.cache_label,
-                rule_id: cand.rule_id,
-                group: "智能体开发缓存",
-                category: AiCategory::VendorDesktop.label(),
-                reason: cand.plain_hint.into(),
-                default_selected: true,
-                metadata: meta_val,
-            });
+            push_candidate(
+                &mut jobs,
+                &mut seen,
+                CleanJob {
+                    path: cand.path,
+                    full_title: cand.cache_label,
+                    rule_id: cand.rule_id,
+                    group: "智能体开发缓存",
+                    category: AiCategory::VendorDesktop.label(),
+                    reason: cand.plain_hint.into(),
+                    default_selected: true,
+                    metadata: meta_val,
+                },
+            );
         }
     }
 
     // 3. 开发者工具与系统基础缓存
     for &(id, group, cat, title, rel, whole, def_sel, reason) in DEV_AND_SYSTEM_RULES {
-        if cancelled.load(Ordering::SeqCst) { break; }
+        if cancelled.load(Ordering::SeqCst) {
+            break;
+        }
         let target = home_root.join(rel);
-        let Ok(meta) = fs::symlink_metadata(&target) else { continue };
-        if meta.file_type().is_symlink() { continue; }
+        let Ok(meta) = fs::symlink_metadata(&target) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
 
         if whole {
             if protection::reason(&target, home_root, custom_protected).is_none() {
-                push_candidate(&mut jobs, &mut seen, CleanJob {
-                    path: target,
-                    full_title: title.into(),
-                    rule_id: id.into(),
-                    group,
-                    category: cat,
-                    reason: reason.into(),
-                    default_selected: def_sel,
-                    metadata: json!({ "ruleId": id }),
-                });
+                push_candidate(
+                    &mut jobs,
+                    &mut seen,
+                    CleanJob {
+                        path: target,
+                        full_title: title.into(),
+                        rule_id: id.into(),
+                        group,
+                        category: cat,
+                        reason: reason.into(),
+                        default_selected: def_sel,
+                        metadata: json!({ "ruleId": id }),
+                    },
+                );
             }
         } else if let Ok(rd) = fs::read_dir(&target) {
             for entry in rd.flatten() {
                 let child = entry.path();
-                if protection::reason(&child, home_root, custom_protected).is_some() { continue; }
-                if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
-                let name = child.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                if id == "user-caches" && name.starts_with("com.apple.") { continue; }
+                if protection::reason(&child, home_root, custom_protected).is_some() {
+                    continue;
+                }
+                if fs::symlink_metadata(&child)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(true)
+                {
+                    continue;
+                }
+                let name = child
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if id == "user-caches" && name.starts_with("com.apple.") {
+                    continue;
+                }
                 // 专用规则命中 Chrome 时保留 Google 目录的其他同级缓存，避免父级吞掉例外。
                 let child_key = path_key(&child);
-                if id == "user-caches" && child.is_dir() && seen.iter().any(|q| q != &child_key && q.starts_with(&child_key)) {
+                if id == "user-caches"
+                    && child.is_dir()
+                    && seen
+                        .iter()
+                        .any(|q| q != &child_key && q.starts_with(&child_key))
+                {
                     if let Ok(children) = fs::read_dir(&child) {
                         for next in children.flatten() {
                             let part = next.path();
-                            if protection::reason(&part, home_root, custom_protected).is_some() { continue; }
-                            if fs::symlink_metadata(&part).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
-                            let label = format!("{title} · {name}/{}", next.file_name().to_string_lossy());
-                            push_candidate(&mut jobs, &mut seen, CleanJob {
-                                path: part,
-                                full_title: label,
-                                rule_id: id.into(),
-                                group,
-                                category: cat,
-                                reason: reason.into(),
-                                default_selected: def_sel,
-                                metadata: json!({ "ruleId": id }),
-                            });
+                            if protection::reason(&part, home_root, custom_protected).is_some() {
+                                continue;
+                            }
+                            if fs::symlink_metadata(&part)
+                                .map(|m| m.file_type().is_symlink())
+                                .unwrap_or(true)
+                            {
+                                continue;
+                            }
+                            let label =
+                                format!("{title} · {name}/{}", next.file_name().to_string_lossy());
+                            push_candidate(
+                                &mut jobs,
+                                &mut seen,
+                                CleanJob {
+                                    path: part,
+                                    full_title: label,
+                                    rule_id: id.into(),
+                                    group,
+                                    category: cat,
+                                    reason: reason.into(),
+                                    default_selected: def_sel,
+                                    metadata: json!({ "ruleId": id }),
+                                },
+                            );
                         }
                     }
                     continue;
                 }
-                push_candidate(&mut jobs, &mut seen, CleanJob {
-                    path: child,
-                    full_title: format!("{title} · {name}"),
-                    rule_id: id.into(),
-                    group,
-                    category: cat,
-                    reason: reason.into(),
-                    default_selected: def_sel,
-                    metadata: json!({ "ruleId": id }),
-                });
+                push_candidate(
+                    &mut jobs,
+                    &mut seen,
+                    CleanJob {
+                        path: child,
+                        full_title: format!("{title} · {name}"),
+                        rule_id: id.into(),
+                        group,
+                        category: cat,
+                        reason: reason.into(),
+                        default_selected: def_sel,
+                        metadata: json!({ "ruleId": id }),
+                    },
+                );
             }
         }
     }
 
     let items = Mutex::new(Vec::with_capacity(jobs.len()));
     jobs.into_par_iter().for_each(|job| {
-        if cancelled.load(Ordering::SeqCst) { return; }
-        let Ok(bytes) = protection::cleanable_bytes(&job.path, home_root, custom_protected, cancelled) else { return; };
-        if bytes == 0 { return; }
+        if cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(bytes) =
+            protection::cleanable_bytes(&job.path, home_root, custom_protected, cancelled)
+        else {
+            return;
+        };
+        if bytes == 0 {
+            return;
+        }
         if let Ok(snap) = capture_snapshot(&job.path) {
             items.lock().unwrap().push(PlanItem {
                 id: format!("clean-{}-{}", job.rule_id, snap.ino),
@@ -294,7 +563,11 @@ pub fn audit_ai_assets(home_root: &Path, cancelled: &Arc<AtomicBool>) -> AiAsset
     audit_ai_assets_with_protected(home_root, &[], cancelled)
 }
 
-pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[String], cancelled: &Arc<AtomicBool>) -> AiAssetAuditReport {
+pub fn audit_ai_assets_with_protected(
+    home_root: &Path,
+    custom_protected: &[String],
+    cancelled: &Arc<AtomicBool>,
+) -> AiAssetAuditReport {
     struct MeasuredRule {
         app_id: String,
         display_name: String,
@@ -314,12 +587,22 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
     let mut measured: Vec<MeasuredRule> = static_tasks
         .par_iter()
         .flat_map_iter(|&(app, rule)| -> Vec<MeasuredRule> {
-            if cancelled.load(Ordering::Relaxed) { return Vec::new(); }
-            let p = home_root.join(&rule.rel_path);
-            if protection::no_scan(&p) || talos_security::fs_guard::canonical_no_symlink(p.to_str().unwrap_or("")).is_err() {
+            if cancelled.load(Ordering::Relaxed) {
                 return Vec::new();
             }
-            let mk_rule = |id: String, name: String, bytes: u64, protected: bool, tier: SafetyTier, cat: String, note: String| MeasuredRule {
+            let p = home_root.join(&rule.rel_path);
+            if protection::no_scan(&p)
+                || talos_security::fs_guard::canonical_no_symlink(p.to_str().unwrap_or("")).is_err()
+            {
+                return Vec::new();
+            }
+            let mk_rule = |id: String,
+                           name: String,
+                           bytes: u64,
+                           protected: bool,
+                           tier: SafetyTier,
+                           cat: String,
+                           note: String| MeasuredRule {
                 app_id: app.app_id.clone(),
                 display_name: app.display_name.clone(),
                 vendor: app.vendor.clone(),
@@ -342,19 +625,36 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
             };
             // 与 clean-plan 共用同一展开口径：whole_dir=false 时逐子项核定，避免单个受保护子项掩盖可清理缓存。
             if !rule.tier.is_protected() && !rule.whole_dir {
-                let Ok(rd) = fs::read_dir(&p) else { return Vec::new(); };
+                let Ok(rd) = fs::read_dir(&p) else {
+                    return Vec::new();
+                };
                 let mut cleanable_bytes = 0u64;
                 let mut protected_bytes = 0u64;
                 let mut last_reason: Option<String> = None;
                 for entry in rd.flatten() {
-                    if cancelled.load(Ordering::Relaxed) { return Vec::new(); }
+                    if cancelled.load(Ordering::Relaxed) {
+                        return Vec::new();
+                    }
                     let child = entry.path();
-                    if protection::no_scan(&child) { continue; }
-                    if fs::symlink_metadata(&child).map(|m| m.file_type().is_symlink()).unwrap_or(true) { continue; }
-                    match protection::cleanable_bytes(&child, home_root, custom_protected, cancelled) {
+                    if protection::no_scan(&child) {
+                        continue;
+                    }
+                    if fs::symlink_metadata(&child)
+                        .map(|m| m.file_type().is_symlink())
+                        .unwrap_or(true)
+                    {
+                        continue;
+                    }
+                    match protection::cleanable_bytes(
+                        &child,
+                        home_root,
+                        custom_protected,
+                        cancelled,
+                    ) {
                         Ok(b) => cleanable_bytes = cleanable_bytes.saturating_add(b),
                         Err(reason) => {
-                            protected_bytes = protected_bytes.saturating_add(measure_bytes(&child, cancelled));
+                            protected_bytes =
+                                protected_bytes.saturating_add(measure_bytes(&child, cancelled));
                             last_reason.get_or_insert(reason);
                         }
                     }
@@ -372,8 +672,16 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
                     ));
                 }
                 if protected_bytes > 0 {
-                    let pid = if cleanable_bytes > 0 { format!("{}-protected", rule.rule_id) } else { rule.rule_id.clone() };
-                    let pname = if cleanable_bytes > 0 { format!("{}（受保护子项）", rule.title) } else { rule.title.clone() };
+                    let pid = if cleanable_bytes > 0 {
+                        format!("{}-protected", rule.rule_id)
+                    } else {
+                        rule.rule_id.clone()
+                    };
+                    let pname = if cleanable_bytes > 0 {
+                        format!("{}（受保护子项）", rule.title)
+                    } else {
+                        rule.title.clone()
+                    };
                     out.push(mk_rule(
                         pid,
                         pname,
@@ -394,16 +702,26 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
                     Err(reason) => (measure_bytes(&p, cancelled), Some(reason)),
                 }
             };
-            if bytes == 0 { return Vec::new(); }
+            if bytes == 0 {
+                return Vec::new();
+            }
             let effective_protected = rule.tier.is_protected() || extra.is_some();
-            let effective_tier = if effective_protected { SafetyTier::ProtectedAsset } else { rule.tier };
+            let effective_tier = if effective_protected {
+                SafetyTier::ProtectedAsset
+            } else {
+                rule.tier
+            };
             vec![mk_rule(
                 rule.rule_id.clone(),
                 rule.title.clone(),
                 bytes,
                 effective_protected,
                 effective_tier,
-                if extra.is_some() { "受保护目录".into() } else { rule.legacy_category.clone() },
+                if extra.is_some() {
+                    "受保护目录".into()
+                } else {
+                    rule.legacy_category.clone()
+                },
                 extra.unwrap_or_else(|| rule.plain_hint.clone()),
             )]
         })
@@ -414,17 +732,32 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
     let heuristic_measured: Vec<MeasuredRule> = heuristics
         .into_par_iter()
         .filter_map(|cand| {
-            if cancelled.load(Ordering::Relaxed) { return None; }
-            if protection::no_scan(&cand.path) || talos_security::fs_guard::canonical_no_symlink(cand.path.to_str()?).is_err() {
+            if cancelled.load(Ordering::Relaxed) {
                 return None;
             }
-            let (bytes, extra) = match protection::cleanable_bytes(&cand.path, home_root, custom_protected, cancelled) {
+            if protection::no_scan(&cand.path)
+                || talos_security::fs_guard::canonical_no_symlink(cand.path.to_str()?).is_err()
+            {
+                return None;
+            }
+            let (bytes, extra) = match protection::cleanable_bytes(
+                &cand.path,
+                home_root,
+                custom_protected,
+                cancelled,
+            ) {
                 Ok(b) => (b, None),
                 Err(reason) => (measure_bytes(&cand.path, cancelled), Some(reason)),
             };
-            if bytes == 0 { return None; }
+            if bytes == 0 {
+                return None;
+            }
             let protected = extra.is_some();
-            let tier = if protected { SafetyTier::ProtectedAsset } else { SafetyTier::SafeCache };
+            let tier = if protected {
+                SafetyTier::ProtectedAsset
+            } else {
+                SafetyTier::SafeCache
+            };
             Some(MeasuredRule {
                 app_id: cand.app_id.clone(),
                 display_name: cand.display_name,
@@ -436,7 +769,11 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
                 entry: AiAssetEntry {
                     id: cand.rule_id,
                     name: cand.cache_label,
-                    category: if protected { "受保护目录".into() } else { "可清理 AI 缓存".into() },
+                    category: if protected {
+                        "受保护目录".into()
+                    } else {
+                        "可清理 AI 缓存".into()
+                    },
                     path: cand.path.to_string_lossy().into_owned(),
                     bytes,
                     protected,
@@ -466,19 +803,21 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
             tier: m.tier,
             protected: m.entry.protected,
         };
-        let profile = profile_map.entry(m.app_id.clone()).or_insert_with(|| AiAppProfile {
-            id: m.app_id,
-            display_name: m.display_name,
-            vendor: m.vendor,
-            category: m.ai_category,
-            icon_symbol: m.icon_symbol,
-            is_heuristic: m.is_heuristic,
-            safe_cache_bytes: 0,
-            review_slim_bytes: 0,
-            protected_bytes: 0,
-            total_bytes: 0,
-            items: Vec::new(),
-        });
+        let profile = profile_map
+            .entry(m.app_id.clone())
+            .or_insert_with(|| AiAppProfile {
+                id: m.app_id,
+                display_name: m.display_name,
+                vendor: m.vendor,
+                category: m.ai_category,
+                icon_symbol: m.icon_symbol,
+                is_heuristic: m.is_heuristic,
+                safe_cache_bytes: 0,
+                review_slim_bytes: 0,
+                protected_bytes: 0,
+                total_bytes: 0,
+                items: Vec::new(),
+            });
         match m.tier {
             SafetyTier::SafeCache => profile.safe_cache_bytes += storage_item.bytes,
             SafetyTier::ReviewSlim => profile.review_slim_bytes += storage_item.bytes,
@@ -492,13 +831,26 @@ pub fn audit_ai_assets_with_protected(home_root: &Path, custom_protected: &[Stri
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
     let mut profiles: Vec<AiAppProfile> = profile_map.into_values().collect();
     for p in &mut profiles {
-        p.items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.title.cmp(&b.title)));
+        p.items
+            .sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.title.cmp(&b.title)));
     }
-    profiles.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes).then_with(|| a.display_name.cmp(&b.display_name)));
+    profiles.sort_by(|a, b| {
+        b.total_bytes
+            .cmp(&a.total_bytes)
+            .then_with(|| a.display_name.cmp(&b.display_name))
+    });
 
     let protected_bytes = items.iter().filter(|i| i.protected).map(|i| i.bytes).sum();
-    let safe_cache_bytes = items.iter().filter(|i| !i.protected && i.safety_tier == Some(SafetyTier::SafeCache)).map(|i| i.bytes).sum();
-    let review_slim_bytes = items.iter().filter(|i| !i.protected && i.safety_tier == Some(SafetyTier::ReviewSlim)).map(|i| i.bytes).sum();
+    let safe_cache_bytes = items
+        .iter()
+        .filter(|i| !i.protected && i.safety_tier == Some(SafetyTier::SafeCache))
+        .map(|i| i.bytes)
+        .sum();
+    let review_slim_bytes = items
+        .iter()
+        .filter(|i| !i.protected && i.safety_tier == Some(SafetyTier::ReviewSlim))
+        .map(|i| i.bytes)
+        .sum();
     let cleanable_bytes = safe_cache_bytes + review_slim_bytes;
 
     AiAssetAuditReport {
@@ -522,36 +874,75 @@ pub fn execute_clean_item_with_protected(
     custom_protected: &[String],
 ) -> ExecutionItemResult {
     let mk = |status, bytes, msg: String| ExecutionItemResult {
-        id: item.id.clone(), title: item.title.clone(), status, bytes, message: msg,
+        id: item.id.clone(),
+        title: item.title.clone(),
+        status,
+        bytes,
+        message: msg,
     };
     if item.protected {
-        return mk(ItemStatus::Skipped, 0, item.reason.clone().unwrap_or_else(|| "受保护项目，已跳过。".into()));
+        return mk(
+            ItemStatus::Skipped,
+            0,
+            item.reason
+                .clone()
+                .unwrap_or_else(|| "受保护项目，已跳过。".into()),
+        );
     }
-    let Some(ref raw) = item.path else { return mk(ItemStatus::Failed, 0, "缺少目标路径。".into()); };
+    let Some(ref raw) = item.path else {
+        return mk(ItemStatus::Failed, 0, "缺少目标路径。".into());
+    };
     let path = Path::new(raw);
-    if fs::symlink_metadata(path).map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-        return mk(ItemStatus::Skipped, 0, "目标为符号链接，已拒绝删除。".into());
+    if fs::symlink_metadata(path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return mk(
+            ItemStatus::Skipped,
+            0,
+            "目标为符号链接，已拒绝删除。".into(),
+        );
     }
-    if let Some(why) = protection::tree_reason(path, &protection::current_home(), custom_protected, &AtomicBool::new(false)) {
+    if let Some(why) = protection::tree_reason(
+        path,
+        &protection::current_home(),
+        custom_protected,
+        &AtomicBool::new(false),
+    ) {
         return mk(ItemStatus::Skipped, 0, why);
     }
     let Some(ref snap) = item.snapshot else {
-        return mk(ItemStatus::Skipped, 0, "缺少文件快照校验信息，已拒绝删除。".into());
+        return mk(
+            ItemStatus::Skipped,
+            0,
+            "缺少文件快照校验信息，已拒绝删除。".into(),
+        );
     };
     if snap.path != *raw {
         return mk(ItemStatus::Skipped, 0, "目标路径与计划快照不符。".into());
     }
     match verify_snapshot(snap) {
         Ok(true) => {}
-        Ok(false) => return mk(ItemStatus::Skipped, 0, "目标在确认后已变化，已保护跳过。".into()),
+        Ok(false) => {
+            return mk(
+                ItemStatus::Skipped,
+                0,
+                "目标在确认后已变化，已保护跳过。".into(),
+            );
+        }
         Err(e) => return mk(ItemStatus::Failed, 0, format!("快照校验失败：{e}")),
     }
     let res = match sandbox_trash {
-        Some(dir) => fs::rename(path, dir.join(path.file_name().unwrap_or_default())).map_err(|e| e.to_string()),
+        Some(dir) => fs::rename(path, dir.join(path.file_name().unwrap_or_default()))
+            .map_err(|e| e.to_string()),
         None => move_to_system_trash(path),
     };
     match res {
-        Ok(()) => mk(ItemStatus::Success, item.bytes, "已移入废纸篓（可在 Finder 恢复）。".into()),
+        Ok(()) => mk(
+            ItemStatus::Success,
+            item.bytes,
+            "已移入废纸篓（可在 Finder 恢复）。".into(),
+        ),
         Err(e) => mk(ItemStatus::Failed, 0, format!("移入废纸篓失败：{e}")),
     }
 }
@@ -573,16 +964,27 @@ fn move_to_system_trash(path: &Path) -> Result<(), String> {
 
 fn measure_bytes(path: &Path, cancelled: &Arc<AtomicBool>) -> u64 {
     let mut seen = HashSet::new();
-    WalkDir::new(path).skip_hidden(false).follow_links(false)
-        .process_read_dir(|_,_,_,children|children.retain(|e|e.as_ref().map_or(true,|v|!protection::no_scan_name(&v.file_name))))
+    WalkDir::new(path)
+        .skip_hidden(false)
+        .follow_links(false)
+        .process_read_dir(|_, _, _, children| {
+            children.retain(|e| {
+                e.as_ref()
+                    .map_or(true, |v| !protection::no_scan_name(&v.file_name))
+            })
+        })
         .parallelism(jwalk::Parallelism::Serial)
         .into_iter()
         .take_while(|_| !cancelled.load(Ordering::Relaxed))
         .filter_map(|e| {
             let entry = e.ok()?;
             let m = entry.metadata().ok()?;
-            if !m.is_file() { return None; }
-            if m.nlink() > 1 && !seen.insert((m.dev(), m.ino())) { return None; }
+            if !m.is_file() {
+                return None;
+            }
+            if m.nlink() > 1 && !seen.insert((m.dev(), m.ino())) {
+                return None;
+            }
             Some(m.blocks().saturating_mul(512))
         })
         .sum()
@@ -595,12 +997,22 @@ mod tests {
 
     #[test]
     fn forbidden_blacklist_protects_ai_assets_and_models() {
-        assert!(is_forbidden_asset_path(Path::new("/sandbox/.gemini/antigravity/brain/conv-1")));
-        assert!(is_forbidden_asset_path(Path::new("/sandbox/.local/share/noos/notes")));
-        assert!(is_forbidden_asset_path(Path::new("/sandbox/.ollama/models/blobs/sha256-1")));
-        assert!(is_forbidden_asset_path(Path::new("/sandbox/models/llama.gguf")));
+        assert!(is_forbidden_asset_path(Path::new(
+            "/sandbox/.gemini/antigravity/brain/conv-1"
+        )));
+        assert!(is_forbidden_asset_path(Path::new(
+            "/sandbox/.local/share/noos/notes"
+        )));
+        assert!(is_forbidden_asset_path(Path::new(
+            "/sandbox/.ollama/models/blobs/sha256-1"
+        )));
+        assert!(is_forbidden_asset_path(Path::new(
+            "/sandbox/models/llama.gguf"
+        )));
         assert!(is_forbidden_asset_path(Path::new("/sandbox/project/.env")));
-        assert!(!is_forbidden_asset_path(Path::new("/sandbox/Library/Application Support/Cursor/Cache")));
+        assert!(!is_forbidden_asset_path(Path::new(
+            "/sandbox/Library/Application Support/Cursor/Cache"
+        )));
     }
 
     #[test]
@@ -617,13 +1029,28 @@ mod tests {
         fs::write(noos.join("db.sqlite"), vec![9u8; 2048]).unwrap();
 
         let items = scan_clean_candidates(home.path(), &Arc::new(AtomicBool::new(false)));
-        assert!(items.iter().any(|i| i.group.as_deref() == Some("智能体开发缓存")));
-        assert!(items.iter().any(|i| i.group.as_deref() == Some("开发者工具缓存")));
-        assert!(!items.iter().any(|i| i.path.as_deref().unwrap_or("").contains("noos")));
+        assert!(
+            items
+                .iter()
+                .any(|i| i.group.as_deref() == Some("智能体开发缓存"))
+        );
+        assert!(
+            items
+                .iter()
+                .any(|i| i.group.as_deref() == Some("开发者工具缓存"))
+        );
+        assert!(
+            !items
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("noos"))
+        );
 
         let trash_dir = tempdir().unwrap();
         let target = items.iter().find(|i| i.title.contains("Cursor")).unwrap();
-        assert_eq!(execute_clean_item(target, Some(trash_dir.path())).status, ItemStatus::Success);
+        assert_eq!(
+            execute_clean_item(target, Some(trash_dir.path())).status,
+            ItemStatus::Success
+        );
         assert!(!cursor.exists());
     }
 
@@ -643,15 +1070,29 @@ mod tests {
         fs::write(ollama_logs.join("server.log"), vec![1u8; 2048]).unwrap();
 
         let protected = vec![uv.to_string_lossy().into_owned()];
-        let items = scan_clean_candidates_with_protected(home.path(), &protected, &Arc::new(AtomicBool::new(false)));
+        let items = scan_clean_candidates_with_protected(
+            home.path(),
+            &protected,
+            &Arc::new(AtomicBool::new(false)),
+        );
         assert!(!items.iter().any(|i| i.title.contains("uv")));
         assert!(items.iter().any(|i| i.title.contains("Ollama")));
 
         let audit = audit_ai_assets(home.path(), &Arc::new(AtomicBool::new(false)));
         assert!(audit.protected_bytes >= 8192);
         assert!(audit.cleanable_bytes >= 2048);
-        assert!(audit.items.iter().any(|i| i.id == "ollama-models" && i.protected));
-        assert!(audit.items.iter().any(|i| i.id == "ollama-logs" && !i.protected));
+        assert!(
+            audit
+                .items
+                .iter()
+                .any(|i| i.id == "ollama-models" && i.protected)
+        );
+        assert!(
+            audit
+                .items
+                .iter()
+                .any(|i| i.id == "ollama-logs" && !i.protected)
+        );
     }
 
     #[test]
@@ -665,10 +1106,18 @@ mod tests {
 
         // 1. 大小写变体绕过自定义保护目录必须被拦截
         let item_case = PlanItem {
-            id: "t1".into(), title: "case".into(), category: "c".into(), group: None,
-            path: Some(file.to_string_lossy().into_owned()), bytes: 6, protected: false,
-            selected_by_default: true, requires_admin: false, reason: None,
-            snapshot: Some(snap), metadata: json!({}),
+            id: "t1".into(),
+            title: "case".into(),
+            category: "c".into(),
+            group: None,
+            path: Some(file.to_string_lossy().into_owned()),
+            bytes: 6,
+            protected: false,
+            selected_by_default: true,
+            requires_admin: false,
+            reason: None,
+            snapshot: Some(snap),
+            metadata: json!({}),
         };
         let lower_protected = vec![protected_dir.to_string_lossy().to_lowercase()];
         let r1 = execute_clean_item_with_protected(&item_case, None, &lower_protected);
@@ -687,10 +1136,18 @@ mod tests {
         std::os::unix::fs::symlink(&file, &link).unwrap();
         let link_snap = capture_snapshot(&link).unwrap();
         let item_link = PlanItem {
-            id: "t3".into(), title: "link".into(), category: "c".into(), group: None,
-            path: Some(link.to_string_lossy().into_owned()), bytes: 6, protected: false,
-            selected_by_default: true, requires_admin: false, reason: None,
-            snapshot: Some(link_snap), metadata: json!({}),
+            id: "t3".into(),
+            title: "link".into(),
+            category: "c".into(),
+            group: None,
+            path: Some(link.to_string_lossy().into_owned()),
+            bytes: 6,
+            protected: false,
+            selected_by_default: true,
+            requires_admin: false,
+            reason: None,
+            snapshot: Some(link_snap),
+            metadata: json!({}),
         };
         let r3 = execute_clean_item_with_protected(&item_link, None, &[]);
         assert_eq!(r3.status, ItemStatus::Skipped);
@@ -701,7 +1158,12 @@ mod tests {
     fn clean_plan_has_no_overlapping_paths_and_preserves_siblings() {
         let h = tempdir().unwrap();
         let c = h.path().join("Library/Caches");
-        for name in ["Google/Chrome", "Google/Separate", "ms-playwright/Webkit", "ms-playwright/Chromium"] {
+        for name in [
+            "Google/Chrome",
+            "Google/Separate",
+            "ms-playwright/Webkit",
+            "ms-playwright/Chromium",
+        ] {
             let d = c.join(name);
             fs::create_dir_all(&d).unwrap();
             fs::write(d.join("data.bin"), vec![1; 4096]).unwrap();
@@ -711,12 +1173,24 @@ mod tests {
         assert_eq!(plan.len(), 4);
         for (i, left) in plan.iter().enumerate() {
             let path = Path::new(left.path.as_deref().unwrap());
-            assert!(plan.iter().enumerate().all(|(j, right)| i == j || !path.starts_with(right.path.as_deref().unwrap())));
+            assert!(
+                plan.iter()
+                    .enumerate()
+                    .all(|(j, right)| i == j || !path.starts_with(right.path.as_deref().unwrap()))
+            );
         }
         let protected = [c.join("Google/Chrome").to_string_lossy().into_owned()];
         let second = scan_clean_candidates_with_protected(h.path(), &protected, &cancel);
-        assert!(!second.iter().any(|i| i.path.as_deref().unwrap().contains("Google/Chrome")));
-        assert!(!second.iter().any(|i| Path::new(i.path.as_deref().unwrap()) == c.join("Google")));
+        assert!(
+            !second
+                .iter()
+                .any(|i| i.path.as_deref().unwrap().contains("Google/Chrome"))
+        );
+        assert!(
+            !second
+                .iter()
+                .any(|i| Path::new(i.path.as_deref().unwrap()) == c.join("Google"))
+        );
     }
 
     #[test]
@@ -730,27 +1204,37 @@ mod tests {
         assert_eq!(plan.len(), 1);
         let trash = tempdir().unwrap();
         let custom = [dir.to_string_lossy().into_owned()];
-        let it=&plan[0];
-        assert_eq!(execute_clean_item_with_protected(it,Some(trash.path()),&custom).status,ItemStatus::Skipped);
+        let it = &plan[0];
+        assert_eq!(
+            execute_clean_item_with_protected(it, Some(trash.path()), &custom).status,
+            ItemStatus::Skipped
+        );
         fs::write(dir.join("build.db"), b"fixture").unwrap();
         assert!(scan_clean_candidates(h.path(), &cancel).is_empty());
-        assert_eq!(execute_clean_item(it,Some(trash.path())).status,ItemStatus::Skipped);
+        assert_eq!(
+            execute_clean_item(it, Some(trash.path())).status,
+            ItemStatus::Skipped
+        );
         assert!(dir.join("blob").exists());
     }
 
     #[test]
     fn custom_ai_protection_and_checkpoint_are_reflected_in_audit() {
-        let h=tempdir().unwrap();
-        let cursor=h.path().join("Library/Application Support/Cursor");
-        for name in ["snapshots","Cache"] {
-            let folder=cursor.join(name);
+        let h = tempdir().unwrap();
+        let cursor = h.path().join("Library/Application Support/Cursor");
+        for name in ["snapshots", "Cache"] {
+            let folder = cursor.join(name);
             fs::create_dir_all(&folder).unwrap();
-            fs::write(folder.join("data.bin"),vec![3;4096]).unwrap();
+            fs::write(folder.join("data.bin"), vec![3; 4096]).unwrap();
         }
-        let report=audit_ai_assets_with_protected(h.path(),&[cursor.join("Cache/data.bin").to_string_lossy().into_owned()],&Arc::new(AtomicBool::new(false)));
-        assert_eq!(report.items.len(),2);
-        assert_eq!(report.cleanable_bytes,0);
-        assert!(report.items.iter().all(|r|r.protected));
+        let report = audit_ai_assets_with_protected(
+            h.path(),
+            &[cursor.join("Cache/data.bin").to_string_lossy().into_owned()],
+            &Arc::new(AtomicBool::new(false)),
+        );
+        assert_eq!(report.items.len(), 2);
+        assert_eq!(report.cleanable_bytes, 0);
+        assert!(report.items.iter().all(|r| r.protected));
     }
 
     #[test]
@@ -759,9 +1243,17 @@ mod tests {
         let doubao_cache = h.path().join("Library/Application Support/Doubao/Cache");
         let workbuddy_cache = h.path().join("Library/Application Support/WorkBuddy/Cache");
         let unknown_ai_cache = h.path().join("Library/Application Support/MyNext-AI/Cache");
-        let unknown_ai_db = h.path().join("Library/Application Support/MyNext-AI/Local Storage");
+        let unknown_ai_db = h
+            .path()
+            .join("Library/Application Support/MyNext-AI/Local Storage");
         let ollama_models = h.path().join(".ollama/models");
-        for d in [&doubao_cache, &workbuddy_cache, &unknown_ai_cache, &unknown_ai_db, &ollama_models] {
+        for d in [
+            &doubao_cache,
+            &workbuddy_cache,
+            &unknown_ai_cache,
+            &unknown_ai_db,
+            &ollama_models,
+        ] {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(doubao_cache.join("a.bin"), vec![1u8; 4096]).unwrap();
@@ -771,17 +1263,55 @@ mod tests {
         fs::write(ollama_models.join("qwen.gguf"), vec![5u8; 8192]).unwrap();
 
         let report = audit_ai_assets(h.path(), &Arc::new(AtomicBool::new(false)));
-        assert!(report.profiles.iter().any(|p| p.id == "doubao" && p.safe_cache_bytes >= 4096));
-        assert!(report.profiles.iter().any(|p| p.id == "workbuddy" && p.safe_cache_bytes >= 4096));
-        assert!(report.profiles.iter().any(|p| p.id == "heuristic-mynext-ai" && p.is_heuristic && p.safe_cache_bytes >= 4096));
-        assert!(report.profiles.iter().any(|p| p.id == "ollama" && p.protected_bytes >= 8192 && p.safe_cache_bytes == 0));
-        assert!(!report.items.iter().any(|i| i.path.contains("Local Storage")));
+        assert!(
+            report
+                .profiles
+                .iter()
+                .any(|p| p.id == "doubao" && p.safe_cache_bytes >= 4096)
+        );
+        assert!(
+            report
+                .profiles
+                .iter()
+                .any(|p| p.id == "workbuddy" && p.safe_cache_bytes >= 4096)
+        );
+        assert!(report.profiles.iter().any(|p| p.id == "heuristic-mynext-ai"
+            && p.is_heuristic
+            && p.safe_cache_bytes >= 4096));
+        assert!(
+            report
+                .profiles
+                .iter()
+                .any(|p| p.id == "ollama" && p.protected_bytes >= 8192 && p.safe_cache_bytes == 0)
+        );
+        assert!(
+            !report
+                .items
+                .iter()
+                .any(|i| i.path.contains("Local Storage"))
+        );
 
         let clean = scan_clean_candidates(h.path(), &Arc::new(AtomicBool::new(false)));
-        assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("Doubao/Cache")));
-        assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("WorkBuddy/Cache")));
-        assert!(clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("MyNext-AI/Cache")));
-        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("Local Storage")));
+        assert!(
+            clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("Doubao/Cache"))
+        );
+        assert!(
+            clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("WorkBuddy/Cache"))
+        );
+        assert!(
+            clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("MyNext-AI/Cache"))
+        );
+        assert!(
+            !clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("Local Storage"))
+        );
     }
 
     #[test]
@@ -838,12 +1368,26 @@ mod tests {
 
         let cancel = Arc::new(AtomicBool::new(false));
         let clean = scan_clean_candidates(h.path(), &cancel);
-        let safe_item = clean.iter().find(|i| i.path.as_deref().unwrap_or("").ends_with("safe-only"));
+        let safe_item = clean
+            .iter()
+            .find(|i| i.path.as_deref().unwrap_or("").ends_with("safe-only"));
         assert!(safe_item.is_some());
         assert!(!safe_item.unwrap().selected_by_default);
-        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("with-logs")));
-        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("with-ckpt")));
-        assert!(!clean.iter().any(|i| i.path.as_deref().unwrap_or("").contains("with-chats")));
+        assert!(
+            !clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("with-logs"))
+        );
+        assert!(
+            !clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("with-ckpt"))
+        );
+        assert!(
+            !clean
+                .iter()
+                .any(|i| i.path.as_deref().unwrap_or("").contains("with-chats"))
+        );
     }
 
     #[test]

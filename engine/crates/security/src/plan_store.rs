@@ -1,5 +1,5 @@
 use crate::fs_guard::{current_uid, ensure_private_dir, secure_read, secure_write};
-use crate::{canonical_json_bytes, constant_time_eq_hex, hmac_sha256_hex, Result, SecurityError};
+use crate::{Result, SecurityError, canonical_json_bytes, constant_time_eq_hex, hmac_sha256_hex};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -56,7 +56,11 @@ impl PlanStore {
     }
 
     fn plan_path(&self, plan_id: &str) -> Result<PathBuf> {
-        if plan_id.len() != 32 || !plan_id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        if plan_id.len() != 32
+            || !plan_id
+                .bytes()
+                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        {
             return Err(SecurityError::InvalidPlan("计划编号不合法。".into()));
         }
         Ok(self.plans_dir.join(format!("{plan_id}.json")))
@@ -111,7 +115,9 @@ impl PlanStore {
         let canonical = canonical_json_bytes(&val)?;
         let expected = hmac_sha256_hex(&self.key, &canonical);
         if !constant_time_eq_hex(&wrapper.signature, &expected) {
-            return Err(SecurityError::InvalidPlan("计划签名不匹配，可能已被修改；请重新扫描。".into()));
+            return Err(SecurityError::InvalidPlan(
+                "计划签名不匹配，可能已被修改；请重新扫描。".into(),
+            ));
         }
         if wrapper.payload.uid != current_uid() {
             return Err(SecurityError::InvalidPlan("计划归属用户不匹配。".into()));

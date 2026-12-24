@@ -11,8 +11,22 @@ use talos_protocol::GateStatus;
 pub fn current_boot_uuid() -> Option<String> {
     let name = CString::new("kern.bootsessionuuid").ok()?;
     let (mut buf, mut size) = ([0u8; 256], 256 as libc::size_t);
-    if unsafe { libc::sysctlbyname(name.as_ptr(), buf.as_mut_ptr() as *mut libc::c_void, &mut size, std::ptr::null_mut(), 0) } != 0 || size == 0 { return None; }
-    let s = std::str::from_utf8(&buf[..buf[..size].iter().position(|&b| b == 0).unwrap_or(size)]).ok()?.trim();
+    if unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            buf.as_mut_ptr() as *mut libc::c_void,
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+        || size == 0
+    {
+        return None;
+    }
+    let s = std::str::from_utf8(&buf[..buf[..size].iter().position(|&b| b == 0).unwrap_or(size)])
+        .ok()?
+        .trim();
     (s.len() >= 16).then(|| s.to_string())
 }
 
@@ -114,7 +128,9 @@ fn assess_staleness(rec: &GateRecord, now_boot: &Option<String>) -> (bool, bool)
 fn sanitize_plan_id(plan_id: &str) -> &str {
     if !plan_id.is_empty()
         && plan_id.len() <= 64
-        && plan_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && plan_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
         plan_id
     } else {
@@ -122,19 +138,34 @@ fn sanitize_plan_id(plan_id: &str) -> &str {
     }
 }
 
-pub struct MutationGate { gate_dir: PathBuf }
+pub struct MutationGate {
+    gate_dir: PathBuf,
+}
 
 impl MutationGate {
-    pub fn new(state_dir: impl Into<PathBuf>) -> Result<Self> { Ok(Self { gate_dir: ensure_private_dir(&state_dir.into())? }) }
-    fn active_path(&self) -> PathBuf { self.gate_dir.join("active-mutation.json") }
+    pub fn new(state_dir: impl Into<PathBuf>) -> Result<Self> {
+        Ok(Self {
+            gate_dir: ensure_private_dir(&state_dir.into())?,
+        })
+    }
+    fn active_path(&self) -> PathBuf {
+        self.gate_dir.join("active-mutation.json")
+    }
 
     fn build_archive_path(&self, old: &GateRecord) -> Result<PathBuf> {
         let dir = ensure_private_dir(&self.gate_dir.join("archived-gates"))?;
         let safe_id = sanitize_plan_id(&old.plan_id);
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
         let mut rand_bytes = [0u8; 4];
         rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut rand_bytes);
-        let target = dir.join(format!("{safe_id}-{}-{nanos}-{}.json", old.claimed_at, hex::encode(rand_bytes)));
+        let target = dir.join(format!(
+            "{safe_id}-{}-{nanos}-{}.json",
+            old.claimed_at,
+            hex::encode(rand_bytes)
+        ));
         if target.parent() != Some(dir.as_path()) {
             return Err(SecurityError::InvalidPath("归档路径超出锁目录。".into()));
         }
@@ -143,7 +174,15 @@ impl MutationGate {
 
     pub fn inspect(&self) -> Result<GateStatus> {
         let p = self.active_path();
-        if !p.exists() { return Ok(GateStatus { locked: false, stale_from_previous_boot: false, plan_id: None, job_id: None, reason: None }); }
+        if !p.exists() {
+            return Ok(GateStatus {
+                locked: false,
+                stale_from_previous_boot: false,
+                plan_id: None,
+                job_id: None,
+                reason: None,
+            });
+        }
         let rec: GateRecord = serde_json::from_slice(&secure_read(&p)?)?;
         let (stale, from_prev_boot) = assess_staleness(&rec, &current_boot_uuid());
         let reason = if from_prev_boot {
@@ -163,10 +202,14 @@ impl MutationGate {
     }
 
     pub fn claim(&self, plan_id: &str, job_id: &str) -> Result<GateLease> {
-        if plan_id.is_empty() || !plan_id.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'-') {
+        if plan_id.is_empty()
+            || !plan_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
             return Err(SecurityError::InvalidPlan("修改标识无效。".into()));
         }
-        let _guard=crate::fs_guard::state_lock(&self.gate_dir.join("claim.lock"),false)?;
+        let _guard = crate::fs_guard::state_lock(&self.gate_dir.join("claim.lock"), false)?;
         let (p, now_boot) = (self.active_path(), current_boot_uuid());
         if p.exists() {
             let old: GateRecord = serde_json::from_slice(&secure_read(&p)?)?;
@@ -174,7 +217,10 @@ impl MutationGate {
             if stale {
                 fs::rename(&p, self.build_archive_path(&old)?)?;
             } else {
-                return Err(SecurityError::MutationBlocked(format!("任务 {}（计划 {}）尚未结算。", old.job_id, old.plan_id)));
+                return Err(SecurityError::MutationBlocked(format!(
+                    "任务 {}（计划 {}）尚未结算。",
+                    old.job_id, old.plan_id
+                )));
             }
         }
         let process_start_usec = match probe_process(std::process::id()) {
@@ -187,32 +233,56 @@ impl MutationGate {
             boot_uuid: now_boot,
             plan_id: plan_id.into(),
             job_id: job_id.into(),
-            claimed_at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+            claimed_at: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
             process_start_usec,
         };
         let encoded = serde_json::to_vec(&rec)?;
         let mut lock_file = match create_exclusive_file(&p) {
             Ok(f) => f,
             Err(SecurityError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(SecurityError::MutationBlocked("检测到并发修改竞争，已原子拦截。".into()));
+                return Err(SecurityError::MutationBlocked(
+                    "检测到并发修改竞争，已原子拦截。".into(),
+                ));
             }
             Err(e) => return Err(e),
         };
-        if let Err(e) = lock_file.write_all(&encoded).and_then(|_| lock_file.sync_all()) {
+        if let Err(e) = lock_file
+            .write_all(&encoded)
+            .and_then(|_| lock_file.sync_all())
+        {
             let _ = fs::remove_file(&p);
             return Err(SecurityError::Io(e));
         }
-        Ok(GateLease { path: p, plan_id: plan_id.into(), job_id: job_id.into(), released: false })
+        Ok(GateLease {
+            path: p,
+            plan_id: plan_id.into(),
+            job_id: job_id.into(),
+            released: false,
+        })
     }
 }
 
-pub struct GateLease { path: PathBuf, plan_id: String, job_id: String, released: bool }
+pub struct GateLease {
+    path: PathBuf,
+    plan_id: String,
+    job_id: String,
+    released: bool,
+}
 impl GateLease {
     pub fn release(mut self) -> Result<()> {
         if !self.released {
             let rec: GateRecord = serde_json::from_slice(&secure_read(&self.path)?)?;
-            if rec.plan_id != self.plan_id || rec.job_id != self.job_id || rec.uid!=current_uid() || rec.pid!=std::process::id() {
-                return Err(SecurityError::MutationBlocked("修改锁归属发生变化，请核对。".into()));
+            if rec.plan_id != self.plan_id
+                || rec.job_id != self.job_id
+                || rec.uid != current_uid()
+                || rec.pid != std::process::id()
+            {
+                return Err(SecurityError::MutationBlocked(
+                    "修改锁归属发生变化，请核对。".into(),
+                ));
             }
             fs::remove_file(&self.path)?;
         }
@@ -231,23 +301,46 @@ mod tests {
     use talos_protocol::{ExecutionItemResult, ItemStatus, PlanEffect, PlanItem, PlanKind};
     use tempfile::tempdir;
 
-    #[test] fn boot_uuid_is_available_on_macos() { assert!(current_boot_uuid().is_some()); }
+    #[test]
+    fn boot_uuid_is_available_on_macos() {
+        assert!(current_boot_uuid().is_some());
+    }
 
     #[test]
     fn plan_store_sign_verify_and_tamper_detection() {
         let dir = tempdir().unwrap();
         let priv_dir = dir.path().join("private");
-        let store = PlanStore::new(priv_dir.join("plans"), load_or_create_key(&priv_dir.join("hmac.key")).unwrap()).unwrap();
+        let store = PlanStore::new(
+            priv_dir.join("plans"),
+            load_or_create_key(&priv_dir.join("hmac.key")).unwrap(),
+        )
+        .unwrap();
         let target = dir.path().join("cache.bin");
         fs::write(&target, b"hello").unwrap();
         let snap = capture_snapshot(&target).unwrap();
         assert!(verify_snapshot(&snap).unwrap());
-        let item = PlanItem { id: "i1".into(), title: "测试".into(), category: "c".into(), group: None, path: Some(target.to_string_lossy().into_owned()), bytes: 5, protected: false, selected_by_default: true, requires_admin: false, reason: None, snapshot: Some(snap.clone()), metadata: json!({}) };
-        let mut plan = store.save_new(PlanKind::Clean, PlanEffect::Trash, vec![item], json!({})).unwrap();
+        let item = PlanItem {
+            id: "i1".into(),
+            title: "测试".into(),
+            category: "c".into(),
+            group: None,
+            path: Some(target.to_string_lossy().into_owned()),
+            bytes: 5,
+            protected: false,
+            selected_by_default: true,
+            requires_admin: false,
+            reason: None,
+            snapshot: Some(snap.clone()),
+            metadata: json!({}),
+        };
+        let mut plan = store
+            .save_new(PlanKind::Clean, PlanEffect::Trash, vec![item], json!({}))
+            .unwrap();
         assert_eq!(store.load_ready(&plan.id).unwrap().items.len(), 1);
         fs::write(&target, b"changed").unwrap();
         assert!(!verify_snapshot(&snap).unwrap());
-        plan.state = PlanState::Running; store.write_plan(&plan).unwrap();
+        plan.state = PlanState::Running;
+        store.write_plan(&plan).unwrap();
         assert!(store.load_ready(&plan.id).is_err());
     }
 
@@ -257,12 +350,31 @@ mod tests {
         let priv_dir = dir.path().join("private");
         let key = load_or_create_key(&priv_dir.join("hmac.key")).unwrap();
         let pid = "0123456789abcdef0123456789abcdef";
-        let mut j = ExecutionJournal::create(&priv_dir.join("journals"), key.clone(), pid, &["a".into(), "b".into()], "job-1").unwrap();
+        let mut j = ExecutionJournal::create(
+            &priv_dir.join("journals"),
+            key.clone(),
+            pid,
+            &["a".into(), "b".into()],
+            "job-1",
+        )
+        .unwrap();
         j.intent("a", "A").unwrap();
-        j.result(&ExecutionItemResult { id: "a".into(), title: "A".into(), status: ItemStatus::Success, bytes: 100, message: "ok".into() }).unwrap();
+        j.result(&ExecutionItemResult {
+            id: "a".into(),
+            title: "A".into(),
+            status: ItemStatus::Success,
+            bytes: 100,
+            message: "ok".into(),
+        })
+        .unwrap();
         j.intent("b", "B").unwrap();
         let rep = ExecutionJournal::inspect(j.path(), &key, pid).unwrap();
-        assert!(!rep.replay_allowed && rep.results.len() == 1 && rep.unfinished.len() == 1 && rep.unfinished[0].status == ItemStatus::Partial);
+        assert!(
+            !rep.replay_allowed
+                && rep.results.len() == 1
+                && rep.unfinished.len() == 1
+                && rep.unfinished[0].status == ItemStatus::Partial
+        );
     }
 
     #[test]
@@ -306,7 +418,10 @@ mod tests {
         let entries: Vec<_> = fs::read_dir(&archived_dir).unwrap().flatten().collect();
         assert_eq!(entries.len(), 1);
         let fname = entries[0].file_name().to_string_lossy().into_owned();
-        assert!(fname.starts_with("invalid-plan-1700000000-"), "unexpected archive name: {fname}");
+        assert!(
+            fname.starts_with("invalid-plan-1700000000-"),
+            "unexpected archive name: {fname}"
+        );
         lease.release().unwrap();
 
         // 2. PID 存活但 processStartUsec 不匹配（模拟 PID 复用），连续两次归档 port-stop 不覆盖
@@ -343,8 +458,14 @@ mod tests {
         assert!(canonical_no_symlink(via_link.to_str().unwrap()).is_err());
 
         let priv_dir = dir.path().join("private");
-        let store = PlanStore::new(priv_dir.join("plans"), load_or_create_key(&priv_dir.join("hmac.key")).unwrap()).unwrap();
-        let mut plan = store.save_new(PlanKind::Clean, PlanEffect::Trash, vec![], json!({})).unwrap();
+        let store = PlanStore::new(
+            priv_dir.join("plans"),
+            load_or_create_key(&priv_dir.join("hmac.key")).unwrap(),
+        )
+        .unwrap();
+        let mut plan = store
+            .save_new(PlanKind::Clean, PlanEffect::Trash, vec![], json!({}))
+            .unwrap();
         plan.created_at_secs = plan.created_at_secs.saturating_add(3600);
         store.write_plan(&plan).unwrap();
         assert!(store.load_ready(&plan.id).is_err());

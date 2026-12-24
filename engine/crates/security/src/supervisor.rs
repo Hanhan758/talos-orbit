@@ -90,7 +90,7 @@ pub fn run_supervised(
     timeout: Duration,
     cancelled: &AtomicBool,
 ) -> Result<SupervisedOutput> {
-    run_supervised_limited(cmd,timeout,cancelled,STDOUT_LIMIT)
+    run_supervised_limited(cmd, timeout, cancelled, STDOUT_LIMIT)
 }
 
 /// 大型版本索引调用者多保留一个字节，用于识别并拒绝截断的响应。

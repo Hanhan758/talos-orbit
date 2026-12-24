@@ -4,7 +4,10 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
-use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System, UpdateKind};
+use sysinfo::{
+    CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
+    RefreshKind, System, UpdateKind,
+};
 use talos_protocol::now_iso8601;
 use talos_security::supervisor::{SupervisedOutput, run_supervised};
 
@@ -123,7 +126,9 @@ pub struct StatusSampler {
 }
 
 impl Default for StatusSampler {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl StatusSampler {
@@ -155,10 +160,15 @@ impl StatusSampler {
 
     pub fn sample(&mut self, ensure_delta_window: bool) -> SystemStatusSnapshot {
         // 电池健康/循环/电量变化极慢，20 秒内复用缓存减少 ioreg fork；GPU 每次并行刷新
-        let fresh_battery = self.cached_battery.as_ref().and_then(|(t, b)| (t.elapsed() < Duration::from_secs(20)).then(|| b.clone()));
+        let fresh_battery = self
+            .cached_battery
+            .as_ref()
+            .and_then(|(t, b)| (t.elapsed() < Duration::from_secs(20)).then(|| b.clone()));
         let mut warnings = Vec::new();
         let (battery, battery_ok, gpu) = std::thread::scope(|s| {
-            let b = fresh_battery.is_none().then(|| s.spawn(sample_macos_battery));
+            let b = fresh_battery
+                .is_none()
+                .then(|| s.spawn(sample_macos_battery));
             let g = s.spawn(sample_macos_gpu);
             if ensure_delta_window {
                 let min_gap = Duration::from_millis(80);
@@ -210,10 +220,20 @@ impl StatusSampler {
         self.last_sample_at = Instant::now();
 
         let cpu_usage = self.sys.global_cpu_usage();
-        self.high_cpu_streak = if cpu_usage >= 85.0 { self.high_cpu_streak.saturating_add(1) } else { 0 };
+        self.high_cpu_streak = if cpu_usage >= 85.0 {
+            self.high_cpu_streak.saturating_add(1)
+        } else {
+            0
+        };
         let load = System::load_average();
         let cpu = CpuMetric {
-            brand: self.sys.cpus().first().map(|c| c.brand().trim().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Apple Silicon".into()),
+            brand: self
+                .sys
+                .cpus()
+                .first()
+                .map(|c| c.brand().trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Apple Silicon".into()),
             usage_percent: r1(cpu_usage),
             logical_cores: self.sys.cpus().len(),
             physical_cores: self.sys.physical_core_count(),
@@ -227,12 +247,19 @@ impl StatusSampler {
             total_bytes: tm,
             used_bytes: um,
             available_bytes: self.sys.available_memory(),
-            usage_percent: r1(if tm > 0 { (um as f64 / tm as f64 * 100.0) as f32 } else { 0.0 }),
+            usage_percent: r1(if tm > 0 {
+                (um as f64 / tm as f64 * 100.0) as f32
+            } else {
+                0.0
+            }),
             swap_total_bytes: self.sys.total_swap(),
             swap_used_bytes: self.sys.used_swap(),
         };
 
-        let disk = self.disks.list().iter()
+        let disk = self
+            .disks
+            .list()
+            .iter()
             .find(|d| d.mount_point() == std::path::Path::new("/"))
             .or_else(|| self.disks.list().first())
             .map(|d| {
@@ -240,19 +267,35 @@ impl StatusSampler {
                 let u = t.saturating_sub(a);
                 DiskMetric {
                     mount_point: d.mount_point().to_string_lossy().into_owned(),
-                    total_bytes: t, available_bytes: a, used_bytes: u,
-                    usage_percent: r1(if t > 0 { (u as f64 / t as f64 * 100.0) as f32 } else { 0.0 }),
+                    total_bytes: t,
+                    available_bytes: a,
+                    used_bytes: u,
+                    usage_percent: r1(if t > 0 {
+                        (u as f64 / t as f64 * 100.0) as f32
+                    } else {
+                        0.0
+                    }),
                 }
             })
-            .unwrap_or(DiskMetric { mount_point: "/".into(), total_bytes: 0, available_bytes: 0, used_bytes: 0, usage_percent: 0.0 });
+            .unwrap_or(DiskMetric {
+                mount_point: "/".into(),
+                total_bytes: 0,
+                available_bytes: 0,
+                used_bytes: 0,
+                usage_percent: 0.0,
+            });
 
         let (mut rx, mut tx, mut best): (u64, u64, Option<(String, u64)>) = (0, 0, None);
         for (name, data) in &self.networks {
-            if name.starts_with("lo") { continue; }
+            if name.starts_with("lo") {
+                continue;
+            }
             rx = rx.saturating_add(data.received());
             tx = tx.saturating_add(data.transmitted());
             let sum = data.received().saturating_add(data.transmitted());
-            if best.as_ref().is_none_or(|(_, v)| sum > *v) { best = Some((name.clone(), sum)); }
+            if best.as_ref().is_none_or(|(_, v)| sum > *v) {
+                best = Some((name.clone(), sum));
+            }
         }
         let network = NetworkMetric {
             rx_bytes_per_sec: (rx as f64 / elapsed_secs) as u64,
@@ -268,21 +311,37 @@ impl StatusSampler {
         };
 
         let logical = self.sys.cpus().len().max(1) as f32;
-        let mut procs: Vec<ProcessEntry> = self.sys.processes().values().map(|p| ProcessEntry {
-            pid: p.pid().as_u32(),
-            name: p.name().to_string_lossy().into_owned(),
-            cpu_percent: r1(p.cpu_usage() / logical),
-            memory_bytes: p.memory(),
-            exe_path: p.exe().map(|e| e.to_string_lossy().into_owned()),
-        }).collect();
-        let top_cpu_processes = top_k(&mut procs, 10, |a, b| b.cpu_percent.total_cmp(&a.cpu_percent).then_with(|| b.memory_bytes.cmp(&a.memory_bytes)));
-        let top_memory_processes = top_k(&mut procs, 10, |a, b| b.memory_bytes.cmp(&a.memory_bytes));
+        let mut procs: Vec<ProcessEntry> = self
+            .sys
+            .processes()
+            .values()
+            .map(|p| ProcessEntry {
+                pid: p.pid().as_u32(),
+                name: p.name().to_string_lossy().into_owned(),
+                cpu_percent: r1(p.cpu_usage() / logical),
+                memory_bytes: p.memory(),
+                exe_path: p.exe().map(|e| e.to_string_lossy().into_owned()),
+            })
+            .collect();
+        let top_cpu_processes = top_k(&mut procs, 10, |a, b| {
+            b.cpu_percent
+                .total_cmp(&a.cpu_percent)
+                .then_with(|| b.memory_bytes.cmp(&a.memory_bytes))
+        });
+        let top_memory_processes =
+            top_k(&mut procs, 10, |a, b| b.memory_bytes.cmp(&a.memory_bytes));
 
         SystemStatusSnapshot {
             sampled_at: now_iso8601(),
             host_name: self.host_name.clone(),
             os_version: self.os_version.clone(),
-            cpu, gpu, memory, battery, disk, network, thermal,
+            cpu,
+            gpu,
+            memory,
+            battery,
+            disk,
+            network,
+            thermal,
             top_cpu_processes,
             top_memory_processes,
             high_cpu_alert: self.high_cpu_streak >= 2 || cpu_usage >= 90.0,
@@ -303,7 +362,9 @@ where
     procs[..count].to_vec()
 }
 
-fn r1(v: f32) -> f32 { (v * 10.0).round() / 10.0 }
+fn r1(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
 
 fn empty_battery() -> BatteryMetric {
     BatteryMetric {
@@ -346,23 +407,45 @@ fn sample_macos_battery() -> BatteryMetric {
     let Some(t) = run_ioreg(&["-rn", "AppleSmartBattery"], Duration::from_secs(3)) else {
         return empty;
     };
-    if !t.contains("AppleSmartBattery") { return empty; }
-    let (cur, maxp, rawm, des) = (kv_u64(&t, "\"CurrentCapacity\" ="), kv_u64(&t, "\"MaxCapacity\" ="), kv_u64(&t, "\"AppleRawMaxCapacity\" ="), kv_u64(&t, "\"DesignCapacity\" ="));
+    if !t.contains("AppleSmartBattery") {
+        return empty;
+    }
+    let (cur, maxp, rawm, des) = (
+        kv_u64(&t, "\"CurrentCapacity\" ="),
+        kv_u64(&t, "\"MaxCapacity\" ="),
+        kv_u64(&t, "\"AppleRawMaxCapacity\" ="),
+        kv_u64(&t, "\"DesignCapacity\" ="),
+    );
     let temp = kv_u64(&t, "\"Temperature\" =").and_then(|v| {
-        let c = if v > 20000 { v as f32 / 100.0 - 273.15 } else { v as f32 / 100.0 };
+        let c = if v > 20000 {
+            v as f32 / 100.0 - 273.15
+        } else {
+            v as f32 / 100.0
+        };
         (c > 0.0 && c < 95.0).then(|| r1(c))
     });
     BatteryMetric {
         present: true,
-        level_percent: match (cur, maxp) { (Some(c), Some(m)) if m > 0 && m <= 100 => Some(r1((c as f32 / m as f32 * 100.0).min(100.0))), (Some(c), _) if c <= 100 => Some(c as f32), _ => None },
+        level_percent: match (cur, maxp) {
+            (Some(c), Some(m)) if m > 0 && m <= 100 => {
+                Some(r1((c as f32 / m as f32 * 100.0).min(100.0)))
+            }
+            (Some(c), _) if c <= 100 => Some(c as f32),
+            _ => None,
+        },
         is_charging: kv_bool(&t, "\"IsCharging\" ="),
         external_connected: kv_bool(&t, "\"ExternalConnected\" ="),
         cycle_count: kv_u64(&t, "\"CycleCount\" =").map(|v| v as u32),
-        health_percent: match (rawm, des) { (Some(r), Some(d)) if d > 0 => Some(r1((r as f32 / d as f32 * 100.0).min(105.0))), _ => None },
+        health_percent: match (rawm, des) {
+            (Some(r), Some(d)) if d > 0 => Some(r1((r as f32 / d as f32 * 100.0).min(105.0))),
+            _ => None,
+        },
         design_capacity_mah: des.map(|v| v as u32),
         max_capacity_mah: rawm.map(|v| v as u32),
         temperature_celsius: temp,
-        time_remaining_mins: kv_u64(&t, "\"TimeRemaining\" =").filter(|&v| v < 6000).map(|v| v as u32),
+        time_remaining_mins: kv_u64(&t, "\"TimeRemaining\" =")
+            .filter(|&v| v < 6000)
+            .map(|v| v as u32),
     }
 }
 
@@ -374,15 +457,46 @@ fn sample_macos_gpu() -> GpuMetric {
         return empty_gpu();
     };
     GpuMetric {
-        model: t.lines().find_map(|l| l.trim().strip_prefix("\"model\" =").map(|r| r.trim().trim_matches('"').to_string())),
+        model: t.lines().find_map(|l| {
+            l.trim()
+                .strip_prefix("\"model\" =")
+                .map(|r| r.trim().trim_matches('"').to_string())
+        }),
         utilization_percent: inline_u64(&t, "\"Device Utilization %\"=").map(|v| v as f32),
         renderer_percent: inline_u64(&t, "\"Renderer Utilization %\"=").map(|v| v as f32),
     }
 }
 
-fn kv_u64(t: &str, k: &str) -> Option<u64> { t.lines().find_map(|l| l.trim().strip_prefix(k)?.split_whitespace().next()?.parse().ok()) }
-fn kv_bool(t: &str, k: &str) -> Option<bool> { t.lines().find_map(|l| { let v = l.trim().strip_prefix(k)?.trim(); if v.starts_with("Yes") || v.starts_with("true") { Some(true) } else if v.starts_with("No") || v.starts_with("false") { Some(false) } else { None } }) }
-fn inline_u64(t: &str, k: &str) -> Option<u64> { let r = &t[t.find(k)? + k.len()..]; r.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok() }
+fn kv_u64(t: &str, k: &str) -> Option<u64> {
+    t.lines().find_map(|l| {
+        l.trim()
+            .strip_prefix(k)?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()
+    })
+}
+fn kv_bool(t: &str, k: &str) -> Option<bool> {
+    t.lines().find_map(|l| {
+        let v = l.trim().strip_prefix(k)?.trim();
+        if v.starts_with("Yes") || v.starts_with("true") {
+            Some(true)
+        } else if v.starts_with("No") || v.starts_with("false") {
+            Some(false)
+        } else {
+            None
+        }
+    })
+}
+fn inline_u64(t: &str, k: &str) -> Option<u64> {
+    let r = &t[t.find(k)? + k.len()..];
+    r.chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse()
+        .ok()
+}
 
 #[cfg(test)]
 mod tests {
@@ -390,7 +504,9 @@ mod tests {
     #[test]
     fn sampler_collects_real_macos_metrics_and_top_processes() {
         let snap = StatusSampler::new().sample(true);
-        assert!(snap.cpu.logical_cores >= 1 && snap.memory.total_bytes > 0 && snap.disk.total_bytes > 0);
+        assert!(
+            snap.cpu.logical_cores >= 1 && snap.memory.total_bytes > 0 && snap.disk.total_bytes > 0
+        );
         assert!(!snap.top_memory_processes.is_empty() && !snap.top_cpu_processes.is_empty());
         assert!(
             snap.top_memory_processes

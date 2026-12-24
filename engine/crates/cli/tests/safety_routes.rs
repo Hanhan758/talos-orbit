@@ -116,7 +116,10 @@ fn cli_preview_aliases_are_strictly_read_only() {
         let r: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(r["ok"], true, "{args:?}: {r}");
         let text = r.to_string();
-        assert!(!text.contains("planId") && !text.contains("stopToken"), "{args:?}: {r}");
+        assert!(
+            !text.contains("planId") && !text.contains("stopToken"),
+            "{args:?}: {r}"
+        );
         assert!(!state.join("hmac.key").exists(), "{args:?} 创建了密钥");
         assert!(!state.join("plans").exists(), "{args:?} 写入了计划");
     }
@@ -187,7 +190,12 @@ fn mcp_reports_parse_error_for_invalid_utf8() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(b"\xff\xfe\n").unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"\xff\xfe\n")
+        .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success());
     let resp: Value = serde_json::from_slice(&out.stdout).unwrap();
