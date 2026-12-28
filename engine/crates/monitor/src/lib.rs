@@ -138,14 +138,14 @@ impl StatusSampler {
                 .with_cpu(CpuRefreshKind::everything())
                 .with_memory(MemoryRefreshKind::everything()),
         );
-        sys.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing()
-                .with_cpu()
-                .with_memory()
-                .with_exe(UpdateKind::OnlyIfNotSet),
-        );
+        let proc_kind = ProcessRefreshKind::nothing()
+            .with_cpu()
+            .with_memory()
+            .with_exe(UpdateKind::OnlyIfNotSet);
+        // sysinfo 0.33 macOS 后端首次 create_new_process 仅记录内存、不初始化 old_utime/old_stime；
+        // 紧接着补做一次轻量刷新以建立进程 CPU 时间基线，确保随后首个 sample(true) 能算出真实差值。
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, proc_kind);
+        sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu());
         Self {
             sys,
             networks: Networks::new_with_refreshed_list(),
@@ -171,9 +171,11 @@ impl StatusSampler {
                 .then(|| s.spawn(sample_macos_battery));
             let g = s.spawn(sample_macos_gpu);
             if ensure_delta_window {
-                let min_gap = Duration::from_millis(80);
-                if self.last_sample_at.elapsed() < min_gap {
-                    std::thread::sleep(min_gap - self.last_sample_at.elapsed());
+                // macOS sysinfo 仅在超过 MINIMUM_CPU_UPDATE_INTERVAL (200ms) 后更新进程 CPU 时间片；
+                // 预留 20ms 裕量，避免单次 CLI/MCP status 采样中所有进程 cpuPercent 退化为 0.0。
+                let min_gap = sysinfo::MINIMUM_CPU_UPDATE_INTERVAL + Duration::from_millis(20);
+                if let Some(remaining) = min_gap.checked_sub(self.last_sample_at.elapsed()) {
+                    std::thread::sleep(remaining);
                 }
             }
             let (bat, bat_ok) = match b {
@@ -503,11 +505,27 @@ mod tests {
     use super::*;
     #[test]
     fn sampler_collects_real_macos_metrics_and_top_processes() {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let worker_stop = std::sync::Arc::clone(&stop);
+        let worker = std::thread::spawn(move || {
+            let mut acc = 0u64;
+            while !worker_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                acc = acc.wrapping_add(1);
+                std::hint::black_box(acc);
+            }
+        });
         let snap = StatusSampler::new().sample(true);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = worker.join();
         assert!(
             snap.cpu.logical_cores >= 1 && snap.memory.total_bytes > 0 && snap.disk.total_bytes > 0
         );
         assert!(!snap.top_memory_processes.is_empty() && !snap.top_cpu_processes.is_empty());
+        assert!(
+            snap.top_cpu_processes.iter().any(|p| p.cpu_percent > 0.0),
+            "expected non-zero per-process cpu_percent in one-shot sample, got {:?}",
+            snap.top_cpu_processes
+        );
         assert!(
             snap.top_memory_processes
                 .iter()

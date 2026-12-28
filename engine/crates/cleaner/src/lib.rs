@@ -798,6 +798,40 @@ pub fn audit_ai_assets_with_protected(
 
     measured.extend(heuristic_measured);
 
+    // 若保护目录规则与其子目录规则同时命中（如 `.codex` 与 `.codex/log`），
+    // 从父级保护项扣除最大直接子规则字节数，避免同一字节被父子两项重复计入总量。
+    let keys: Vec<PathBuf> = measured
+        .iter()
+        .map(|m| path_key(Path::new(&m.entry.path)))
+        .collect();
+    let raw_bytes: Vec<u64> = measured.iter().map(|m| m.entry.bytes).collect();
+    let deductions: Vec<u64> = (0..measured.len())
+        .map(|i| {
+            if !measured[i].entry.protected {
+                return 0;
+            }
+            let parent_key = &keys[i];
+            let desc: Vec<usize> = (0..measured.len())
+                .filter(|&j| j != i && keys[j] != *parent_key && keys[j].starts_with(parent_key))
+                .collect();
+            desc.iter()
+                .copied()
+                .filter(|&j| {
+                    !desc
+                        .iter()
+                        .any(|&k| k != j && keys[j] != keys[k] && keys[j].starts_with(&keys[k]))
+                })
+                .map(|j| raw_bytes[j])
+                .sum()
+        })
+        .collect();
+    for (m, deduct) in measured.iter_mut().zip(deductions) {
+        if deduct > 0 {
+            m.entry.bytes = m.entry.bytes.saturating_sub(deduct);
+        }
+    }
+    measured.retain(|m| m.entry.bytes > 0);
+
     // 按应用 ID 聚合为 DDD 聚合根 AiAppProfile
     let mut profile_map: HashMap<String, AiAppProfile> = HashMap::new();
     let mut items: Vec<AiAssetEntry> = Vec::with_capacity(measured.len());
@@ -1397,6 +1431,38 @@ mod tests {
             !clean
                 .iter()
                 .any(|i| i.path.as_deref().unwrap_or("").contains("with-chats"))
+        );
+    }
+
+    #[test]
+    fn audit_ai_assets_deducts_nested_child_rules_without_double_counting() {
+        let h = tempdir().unwrap();
+        let codex_log = h.path().join(".codex/log");
+        let codex_sessions = h.path().join(".codex/sessions");
+        fs::create_dir_all(&codex_log).unwrap();
+        fs::create_dir_all(&codex_sessions).unwrap();
+        fs::write(codex_log.join("run.log"), vec![1u8; 8192]).unwrap();
+        fs::write(codex_sessions.join("s.jsonl"), vec![2u8; 16384]).unwrap();
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let whole_codex = measure_bytes(&h.path().join(".codex"), &cancel);
+        let audit = audit_ai_assets(h.path(), &cancel);
+        let log_entry = audit
+            .items
+            .iter()
+            .find(|i| i.id == "agent-codex-logs")
+            .expect("expected .codex/log safeCache entry");
+        let home_entry = audit
+            .items
+            .iter()
+            .find(|i| i.id == "codex-home")
+            .expect("expected .codex protectedAsset entry");
+        assert!(!log_entry.protected && log_entry.bytes > 0);
+        assert!(home_entry.protected && home_entry.bytes > 0);
+        assert_eq!(
+            log_entry.bytes + home_entry.bytes,
+            whole_codex,
+            "parent .codex must deduct child .codex/log to prevent double counting"
         );
     }
 

@@ -994,7 +994,13 @@ fn collect_installed_and_active_bundle_ids(home_root: &Path) -> HashSet<String> 
 
     // 仅当主应用确实已安装时，将其官方伴随前缀加入活跃集合，卸载主应用后仍可正常检出
     const COMPANION_ALIASES: &[(&str, &[&str])] = &[
-        ("com.tencent.meeting", &["com.tencent.wemeet"]),
+        (
+            "com.tencent.meeting",
+            &["com.tencent.wemeet", "com.tencent.tds.bugly"],
+        ),
+        ("com.tencent.xinwechat", &["com.tencent.tds.bugly"]),
+        ("com.tencent.qqmusicmac", &["com.tencent.tds.bugly"]),
+        ("com.tencent.qq", &["com.tencent.tds.bugly"]),
         (
             "com.epicgames.epicgameslauncher",
             &["com.epicgames.epicgamesmodsdk"],
@@ -1157,12 +1163,22 @@ mod tests {
         )
         .unwrap();
 
+        // 4. 已安装腾讯系主应用时，其共享 Bugly SDK 偏好不应误判为孤儿
+        let tencent_app = home.path().join("Applications/SampleWeChat.app/Contents");
+        fs::create_dir_all(&tencent_app).unwrap();
+        fs::write(
+            tencent_app.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.tencent.xinWeChat</string></dict></plist>"#,
+        )
+        .unwrap();
+
         let prefs = home.path().join("Library/Preferences");
         fs::create_dir_all(&prefs).unwrap();
         for name in [
             "com.electron.containerhelper.plist",
             "com.samplecad.SampleCAD.plist",
             "com.sample.updater.agent.plist",
+            "com.tencent.tds.bugly.plist",
             "com.removed.realorphan.plist",
         ] {
             fs::write(prefs.join(name), b"bplist00").unwrap();
@@ -1187,6 +1203,10 @@ mod tests {
                 .iter()
                 .any(|t| t.contains("com.sample.updater.agent")),
             "active LaunchAgent preference must not be flagged as orphan: {titles:?}"
+        );
+        assert!(
+            !titles.iter().any(|t| t.contains("com.tencent.tds.bugly")),
+            "active Tencent Bugly SDK preference must not be flagged when WeChat is installed: {titles:?}"
         );
         assert!(
             titles.iter().any(|t| t.contains("com.removed.realorphan")),

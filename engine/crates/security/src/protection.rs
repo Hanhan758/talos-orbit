@@ -473,7 +473,7 @@ fn is_hard_credential_or_db_or_private(entry: &Path) -> bool {
     )
 }
 
-fn cache_scope_exemption(root: &Path, home: &Path, entry: &Path, msg: &str) -> bool {
+fn cache_scope_exemption(root: &Path, home: &Path, entry: &Path, msg: &str, is_dir: bool) -> bool {
     let root_l = lower(root);
     let home_l = lower(home);
     let Ok(rel) = root_l.strip_prefix(&home_l) else {
@@ -493,6 +493,27 @@ fn cache_scope_exemption(root: &Path, home: &Path, entry: &Path, msg: &str) -> b
         return true;
     }
 
+    let in_uv_cache = rel_str == ".cache/uv"
+        || rel_str.starts_with(".cache/uv/")
+        || rel_str == "library/caches/uv"
+        || rel_str.starts_with("library/caches/uv/");
+
+    // uv archive-v0 解压的第三方 Python 包（如 google-genai、jedi/django-stubs、docker stubs）
+    // 可能包含名为 `credentials/`、`mail/`、`messages/`、`customers/`、`secrets/` 的源码模块目录；
+    // 仅放行这类目录本身以便继续逐项核查其内部文件，严禁放行同名文件或目录内任何凭据/数据库。
+    if in_uv_cache
+        && is_dir
+        && matches!(
+            name.as_str(),
+            "credentials" | "mail" | "messages" | "customers" | "secrets"
+        )
+        && entry
+            .components()
+            .any(|c| c.as_os_str().eq_ignore_ascii_case("archive-v0"))
+    {
+        return true;
+    }
+
     if is_hard_credential_or_db_or_private(entry) {
         return false;
     }
@@ -507,10 +528,7 @@ fn cache_scope_exemption(root: &Path, home: &Path, entry: &Path, msg: &str) -> b
 
     // 3. uv 包管理器缓存根目录：放行第三方 wheel/sdist 解压缓存中的源码、.pth、包内 CA/测试文件，
     //    但严格拦截数据库（如 build.db）与用户凭据（.env / auth.json / id_rsa 等）。
-    rel_str == ".cache/uv"
-        || rel_str.starts_with(".cache/uv/")
-        || rel_str == "library/caches/uv"
-        || rel_str.starts_with("library/caches/uv/")
+    in_uv_cache
 }
 
 fn inspect_tree(
@@ -549,6 +567,12 @@ fn inspect_tree(
                 return Some(UNREADABLE.into());
             };
             let p = e.path();
+            let Ok(m) = fs::symlink_metadata(&p) else {
+                return Some(UNREADABLE.into());
+            };
+            if m.dev() != dev {
+                return Some(UNREADABLE.into());
+            }
             if let Some(msg) = entry_reason(&p) {
                 let packaged = app
                     && (msg == SOURCE
@@ -556,15 +580,9 @@ fn inspect_tree(
                             p.extension().and_then(|s| s.to_str()),
                             Some("app" | "bundle")
                         ));
-                if !packaged && !cache_scope_exemption(path, home, &p, msg) {
+                if !packaged && !cache_scope_exemption(path, home, &p, msg, m.is_dir()) {
                     return Some(CHILD.into());
                 }
-            }
-            let Ok(m) = fs::symlink_metadata(&p) else {
-                return Some(UNREADABLE.into());
-            };
-            if m.dev() != dev {
-                return Some(UNREADABLE.into());
             }
             if m.is_dir() {
                 stack.push(p);
@@ -713,12 +731,51 @@ mod tests {
             .is_err()
         );
 
-        // 2. ~/.cache/uv 解压 wheel 中的 .py 可清理，但全局源码目录仍受保护
-        let uv_dir = home.path().join(".cache/uv/archive-v0/pkg");
-        fs::create_dir_all(&uv_dir).unwrap();
-        fs::write(uv_dir.join("mod.py"), b"print(1)").unwrap();
+        // 2. ~/.cache/uv 解压 wheel 中的 .py 与第三方包 credentials/mail/messages 子模块目录可清理，
+        //    但同名凭据文件、目录内 .env、sanctum 与全局源码目录仍严格拦截
+        let uv_dir = home
+            .path()
+            .join(".cache/uv/archive-v0/pkg/google/genai/credentials");
+        let uv_mail = home
+            .path()
+            .join(".cache/uv/archive-v0/pkg/django-stubs/core/mail");
+        let uv_msgs = home
+            .path()
+            .join(".cache/uv/archive-v0/pkg/django-stubs/contrib/messages");
+        for d in [&uv_dir, &uv_mail, &uv_msgs] {
+            fs::create_dir_all(d).unwrap();
+            fs::write(d.join("__init__.py"), vec![1u8; 4096]).unwrap();
+        }
         assert!(
-            cleanable_bytes(&home.path().join(".cache/uv"), home.path(), &[], &cancel).is_ok()
+            cleanable_bytes(
+                &home.path().join(".cache/uv/archive-v0"),
+                home.path(),
+                &[],
+                &cancel
+            )
+            .is_ok()
+        );
+        fs::write(uv_dir.join(".env"), b"SECRET=1").unwrap();
+        assert!(
+            cleanable_bytes(
+                &home.path().join(".cache/uv/archive-v0"),
+                home.path(),
+                &[],
+                &cancel
+            )
+            .is_err()
+        );
+        fs::remove_file(uv_dir.join(".env")).unwrap();
+        let uv_cred_file = home.path().join(".cache/uv/archive-v0/pkg/credentials");
+        fs::write(&uv_cred_file, b"aws_secret=1").unwrap();
+        assert!(
+            cleanable_bytes(
+                &home.path().join(".cache/uv/archive-v0"),
+                home.path(),
+                &[],
+                &cancel
+            )
+            .is_err()
         );
         let src_dir = home.path().join("workspace/demo");
         fs::create_dir_all(&src_dir).unwrap();
