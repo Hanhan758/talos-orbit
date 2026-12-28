@@ -34,6 +34,7 @@ brew install --cask talos-orbit
 | Preview safely cleanable caches | `"$ORBIT_BIN" clean --dry-run --json` |
 | Preview uninstalled app leftovers | `"$ORBIT_BIN" orphans --dry-run --json` |
 | Inspect listening dev / Agent / MCP ports | `"$ORBIT_BIN" ports --json` |
+| Inspect local Git worktrees & branch status | `"$ORBIT_BIN" projects-audit --path <dir> --json` |
 | Check installed dev toolchains (invokes local tools' `--version`) | `"$ORBIT_BIN" tools --json` |
 
 > All CLI aliases above (`clean`, `orphans`, `ai-audit`, `ports`, `tools`) with `--json` run on the zero-write read-only path: they never create keys, write `plans/`, or return `planId` / `stopToken`. `--dry-run` is kept as a compatibility no-op. Note that `orbit tools --json` invokes `--version` on local developer tools to read version info.

@@ -377,7 +377,7 @@ fn main() {
         _ => None,
     };
     let skip_stdin = readonly_alias.is_some() || matches!(op.as_str(), "status" | "updates");
-    let payload: Value = if skip_stdin || unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
+    let mut payload: Value = if skip_stdin || unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
         json!({})
     } else {
         let mut s = String::new();
@@ -397,6 +397,16 @@ fn main() {
             return;
         }
     };
+    if matches!(
+        op.as_str(),
+        "projects-audit" | "backup-audit" | "duplicates-plan" | "growth-scan"
+    ) && let Some(cli_path) = extract_cli_path_arg(&args[2..])
+        && let Some(obj) = payload.as_object_mut()
+        && !obj.contains_key("path")
+        && !obj.contains_key("root")
+    {
+        obj.insert("path".into(), Value::String(cli_path));
+    }
     let job_id = payload
         .get("jobId")
         .and_then(|v| v.as_str())
@@ -1304,6 +1314,30 @@ fn fmt_bytes(b: u64) -> String {
     }
 }
 
+fn extract_cli_path_arg(extra: &[String]) -> Option<String> {
+    let mut iter = extra.iter();
+    while let Some(arg) = iter.next() {
+        if let Some(val) = arg
+            .strip_prefix("--path=")
+            .or_else(|| arg.strip_prefix("--root="))
+        {
+            if !val.is_empty() {
+                return Some(val.to_owned());
+            }
+        } else if matches!(arg.as_str(), "--path" | "--root") {
+            if let Some(next) = iter.next()
+                && !next.is_empty()
+                && !next.starts_with('-')
+            {
+                return Some(next.to_owned());
+            }
+        } else if !arg.starts_with('-') && !arg.is_empty() {
+            return Some(arg.to_owned());
+        }
+    }
+    None
+}
+
 fn print_cli_help() {
     println!(
         "TALOS Orbit {} — AI 时代开发者专属原生 Mac 管家 CLI\n\n\
@@ -1313,7 +1347,8 @@ fn print_cli_help() {
           clean [--dry-run]    扫描可安全释放的 AI / 开发者 / 系统缓存（默认只读预览）\n  \
           orphans [--dry-run]  扫描已卸载应用的孤立残留（默认只读预览）\n  \
           ai-audit             AI 资产体检（受保护模型权重/记忆库 vs 可清理缓存）\n  \
-          growth-scan / ai-depth / projects-audit / backup-audit / duplicates-plan  存储体检（JSON）\n  \
+          projects-audit --path <目录> --json   检查项目工作树、分支合入与未提交状态\n  \
+          growth-scan / ai-depth / backup-audit / duplicates-plan  存储体检（JSON，支持 --path <目录> 或 stdin）\n  \
           ports                探测本地开发 / Agent / MCP 监听端口\n  \
           updates-preflight    再次核实已签发的更新计划（标准输入传入 planId，不执行）\n  \
           updates              联网检查系统、应用、全局工具及依赖版本（不执行升级）\n  \
@@ -1322,6 +1357,7 @@ fn print_cli_help() {
         全局选项:\n  \
           --json               输出标准 NDJSON 机器可读结果\n  \
           --human              以人类可读表格输出\n  \
+          --path / --root      指定目录扫描路径（用于 projects-audit / backup-audit / duplicates-plan）\n  \
           -v, --version        查看版本号\n  \
           -h, --help           显示此帮助\n\n\
         安全声明：所有 CLI 扫描默认只读；正式清理请通过 TALOS Orbit 图形界面确认签名计划，清理移入废纸篓，去重使用 APFS 独立克隆。",

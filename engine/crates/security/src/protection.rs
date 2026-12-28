@@ -422,6 +422,97 @@ pub fn cleanable_bytes(
     }
 }
 
+fn is_hard_credential_or_db_or_private(entry: &Path) -> bool {
+    if entry.file_name().is_some_and(no_scan_name) {
+        return true;
+    }
+    let Some(name) = entry.file_name().map(|n| n.to_string_lossy().to_lowercase()) else {
+        return false;
+    };
+    let n = name.as_str();
+    if matches!(
+        n,
+        ".env"
+            | "auth.json"
+            | "account.json"
+            | "id_rsa"
+            | "id_ed25519"
+            | ".npmrc"
+            | ".netrc"
+            | "credentials"
+            | "keychain"
+            | "keychains"
+    ) || n.starts_with(".env.")
+        || n.starts_with("sanctum.")
+        || n.contains("confidential")
+    {
+        return true;
+    }
+    if n.split('.').skip(1).any(|e| {
+        matches!(
+            e.split('-').next(),
+            Some("db" | "db3" | "sqlite" | "sqlite3" | "duckdb" | "mdb" | "lmdb" | "realm")
+        )
+    }) {
+        return true;
+    }
+    matches!(
+        n.rsplit_once('.').map(|(_, e)| e),
+        Some(
+            "env"
+                | "p12"
+                | "p8"
+                | "pfx"
+                | "keychain-db"
+                | "kdbx"
+                | "ontos"
+                | "sqlitedb"
+                | "db-wal"
+                | "sqlite-wal"
+        )
+    )
+}
+
+fn cache_scope_exemption(root: &Path, home: &Path, entry: &Path, msg: &str) -> bool {
+    let root_l = lower(root);
+    let home_l = lower(home);
+    let Ok(rel) = root_l.strip_prefix(&home_l) else {
+        return false;
+    };
+    let rel_str = rel.to_string_lossy();
+    let name = entry
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+
+    // 1. macOS Library/Caches/<app>/ 下的标准 NSURLCache HTTP 响应缓存文件（仅精确匹配三文件名）
+    if rel_str.starts_with("library/caches/")
+        && msg == DATA
+        && matches!(name.as_str(), "cache.db" | "cache.db-wal" | "cache.db-shm")
+    {
+        return true;
+    }
+
+    if is_hard_credential_or_db_or_private(entry) {
+        return false;
+    }
+
+    // 2. Homebrew 缓存根目录：放行包管理器下载缓存中的 .dmg/.pkg/.rb/bottle 文件，严守数据库与凭据红线
+    if rel_str == "library/caches/homebrew" || rel_str.starts_with("library/caches/homebrew/") {
+        return !matches!(
+            name.rsplit_once('.').map(|(_, e)| e),
+            Some("pem" | "key")
+        );
+    }
+
+    // 3. uv 包管理器缓存根目录：放行第三方 wheel/sdist 解压缓存中的源码、.pth、包内 CA/测试文件，
+    //    但严格拦截数据库（如 build.db）与用户凭据（.env / auth.json / id_rsa 等）。
+    rel_str == ".cache/uv"
+        || rel_str.starts_with(".cache/uv/")
+        || rel_str == "library/caches/uv"
+        || rel_str.starts_with("library/caches/uv/")
+}
+
 fn inspect_tree(
     path: &Path,
     home: &Path,
@@ -465,7 +556,7 @@ fn inspect_tree(
                             p.extension().and_then(|s| s.to_str()),
                             Some("app" | "bundle")
                         ));
-                if !packaged {
+                if !packaged && !cache_scope_exemption(path, home, &p, msg) {
                     return Some(CHILD.into());
                 }
             }
@@ -591,5 +682,56 @@ mod tests {
         assert!(!custom_matches(&sibling, &custom));
         assert!(reason(&alias, home.path(), &[]).is_some());
         assert!(reason(&sibling, home.path(), &custom).is_none());
+    }
+
+    #[test]
+    fn cache_scope_exemption_unlocks_managed_caches_without_weakening_global_guards() {
+        let home = tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+
+        // 1. Homebrew 下载缓存中的 .dmg 可清理，但若夹杂 .env 仍强制拦截
+        let brew = home.path().join("Library/Caches/Homebrew/downloads");
+        fs::create_dir_all(&brew).unwrap();
+        fs::write(brew.join("pkg-1.0.dmg"), vec![1u8; 4096]).unwrap();
+        assert!(
+            cleanable_bytes(
+                &home.path().join("Library/Caches/Homebrew"),
+                home.path(),
+                &[],
+                &cancel
+            )
+            .is_ok()
+        );
+        fs::write(brew.join(".env"), b"SECRET=1").unwrap();
+        assert!(
+            cleanable_bytes(
+                &home.path().join("Library/Caches/Homebrew"),
+                home.path(),
+                &[],
+                &cancel
+            )
+            .is_err()
+        );
+
+        // 2. ~/.cache/uv 解压 wheel 中的 .py 可清理，但全局源码目录仍受保护
+        let uv_dir = home.path().join(".cache/uv/archive-v0/pkg");
+        fs::create_dir_all(&uv_dir).unwrap();
+        fs::write(uv_dir.join("mod.py"), b"print(1)").unwrap();
+        assert!(
+            cleanable_bytes(&home.path().join(".cache/uv"), home.path(), &[], &cancel).is_ok()
+        );
+        let src_dir = home.path().join("workspace/demo");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::write(src_dir.join("mod.py"), b"print(1)").unwrap();
+        assert!(cleanable_bytes(&src_dir, home.path(), &[], &cancel).is_err());
+
+        // 3. Library/Caches/<app>/Cache.db 放行，但业务 user.sqlite 仍拦截
+        let app_cache = home.path().join("Library/Caches/com.example.demo");
+        fs::create_dir_all(&app_cache).unwrap();
+        fs::write(app_cache.join("Cache.db"), vec![2u8; 4096]).unwrap();
+        fs::write(app_cache.join("Cache.db-wal"), vec![2u8; 1024]).unwrap();
+        assert!(cleanable_bytes(&app_cache, home.path(), &[], &cancel).is_ok());
+        fs::write(app_cache.join("user.sqlite"), vec![2u8; 1024]).unwrap();
+        assert!(cleanable_bytes(&app_cache, home.path(), &[], &cancel).is_err());
     }
 }

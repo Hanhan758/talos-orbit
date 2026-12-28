@@ -12,6 +12,7 @@ pub use talos_security::protection::no_scan as private;
 pub fn scan_root(p: &Value) -> Result<PathBuf, String> {
     let raw = p
         .get("path")
+        .or_else(|| p.get("root"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .ok_or("请先选择一个文件夹。")?;

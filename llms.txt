@@ -56,6 +56,7 @@ orbit ai-depth --json            # Local Codex/Cursor media & duplicate ratio su
 orbit clean --dry-run --json     # Preview safely cleanable caches (strictly read-only)
 orbit orphans --dry-run --json   # Preview uninstalled app leftovers (strictly read-only)
 orbit ports --json               # Inspect active dev / Agent / MCP listening ports
+orbit projects-audit --path <dir> --json  # Inspect local Git worktrees, merge status & uncommitted changes
 orbit tools --json               # Inspect installed developer toolchains (invokes local tools' --version)
 ```
 

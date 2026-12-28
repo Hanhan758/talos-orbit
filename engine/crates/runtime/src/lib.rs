@@ -247,10 +247,21 @@ struct ProcessLineage {
     is_orphan: bool,
 }
 
+#[cfg(test)]
 fn compute_lineage(
     target: &ProcNode,
     current_uid: u32,
     port: u16,
+    lookup: impl FnMut(u32) -> Option<ProcNode>,
+) -> ProcessLineage {
+    compute_lineage_with_launchd(target, current_uid, port, None, lookup)
+}
+
+fn compute_lineage_with_launchd(
+    target: &ProcNode,
+    current_uid: u32,
+    port: u16,
+    launchd_label: Option<&str>,
     mut lookup: impl FnMut(u32) -> Option<ProcNode>,
 ) -> ProcessLineage {
     let ppid = (target.ppid > 0).then_some(target.ppid);
@@ -281,6 +292,17 @@ fn compute_lineage(
         .find_map(|node| classify_host_node(&node.name, node.app_bundle.as_deref()))
         .map(str::to_owned);
 
+    if target.ppid == 1
+        && let Some(label) = launchd_label.filter(|l| !l.trim().is_empty())
+    {
+        return ProcessLineage {
+            ppid,
+            parent_chain,
+            host_label: Some(format!("LaunchAgent ({})", label.trim())),
+            is_orphan: false,
+        };
+    }
+
     let is_orphan = is_orphan_dev_node(target, current_uid, port);
     let host_label = if is_orphan {
         Some("脱离宿主的孤儿节点".to_owned())
@@ -294,6 +316,44 @@ fn compute_lineage(
         host_label,
         is_orphan,
     }
+}
+
+fn parse_launchctl_managed_pids(stdout: &str) -> std::collections::HashMap<u32, String> {
+    let mut out = std::collections::HashMap::new();
+    for line in stdout.lines() {
+        let mut cols = line.split_whitespace();
+        let Some(pid_col) = cols.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_col.parse::<u32>() else {
+            continue;
+        };
+        if pid <= 1 {
+            continue;
+        }
+        let Some(_status) = cols.next() else {
+            continue;
+        };
+        let Some(label) = cols.next() else {
+            continue;
+        };
+        // 排除普通 GUI 应用包装项与匿名项，保留 launchd 正式注册的守护服务与定时任务
+        if label.starts_with("application.") || !label.contains('.') {
+            continue;
+        }
+        out.insert(pid, label.to_owned());
+    }
+    out
+}
+
+fn collect_launchd_managed_pids() -> std::collections::HashMap<u32, String> {
+    let Ok(output) = Command::new("/bin/launchctl").arg("list").output() else {
+        return std::collections::HashMap::new();
+    };
+    if !output.status.success() {
+        return std::collections::HashMap::new();
+    }
+    parse_launchctl_managed_pids(&String::from_utf8_lossy(&output.stdout))
 }
 
 fn classify_host_node(name: &str, app_bundle: Option<&str>) -> Option<&'static str> {
@@ -926,6 +986,7 @@ fn list(key: Option<&[u8]>) -> Vec<DevPortEntry> {
     let uid = current_uid();
     let proc_table = snapshot_process_table();
     let children_map = build_children_map(&proc_table, uid);
+    let launchd_pids = collect_launchd_managed_pids();
     let mut rows = vec![];
 
     for (pid, items) in listeners() {
@@ -953,10 +1014,11 @@ fn list(key: Option<&[u8]>) -> Vec<DevPortEntry> {
             .or_else(|| inspect_proc_node(pid));
         let child_count = count_reclaimable_descendants(pid, &proc_table, &children_map, uid);
         let primary_port = items.endpoints.iter().next().map_or(0, |e| e.port);
+        let launchd_label = launchd_pids.get(&pid).map(String::as_str);
         let lineage = target_node
             .as_ref()
             .map(|node| {
-                compute_lineage(node, uid, primary_port, |anc_pid| {
+                compute_lineage_with_launchd(node, uid, primary_port, launchd_label, |anc_pid| {
                     proc_table
                         .get(&anc_pid)
                         .cloned()
@@ -1546,6 +1608,42 @@ mod tests {
             assert!(!lineage.is_orphan, "must not flag as orphan: {normal:?}");
             assert_ne!(lineage.host_label.as_deref(), Some("脱离宿主的孤儿节点"));
         }
+    }
+
+    #[test]
+    fn launchd_managed_dev_daemons_are_not_flagged_as_orphans() {
+        let managed = fake_node(
+            64814,
+            1,
+            501,
+            "/opt/homebrew/Cellar/python@3.14/3.14.11/Frameworks/Python.framework/Versions/3.14/Resources/Python.app/Contents/MacOS/Python",
+        );
+        let lineage = compute_lineage_with_launchd(
+            &managed,
+            501,
+            18080,
+            Some("com.talos.dsh-local-model-gateway"),
+            |_| None,
+        );
+        assert!(!lineage.is_orphan);
+        assert_eq!(
+            lineage.host_label.as_deref(),
+            Some("LaunchAgent (com.talos.dsh-local-model-gateway)")
+        );
+
+        let parsed = parse_launchctl_managed_pids(
+            "PID\tStatus\tLabel\n\
+             -\t0\tcom.idle.agent\n\
+             48965\t0\tapplication.com.google.Chrome.418007.142384473\n\
+             603\t0\tcom.noos.web\n\
+             64814\t0\tcom.talos.dsh-local-model-gateway\n",
+        );
+        assert_eq!(parsed.get(&603).map(String::as_str), Some("com.noos.web"));
+        assert_eq!(
+            parsed.get(&64814).map(String::as_str),
+            Some("com.talos.dsh-local-model-gateway")
+        );
+        assert!(!parsed.contains_key(&48965));
     }
 
     #[test]

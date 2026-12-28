@@ -724,39 +724,17 @@ fn accurate_dir_size(path: &Path) -> u64 {
     total
 }
 
-/// 扫描已卸载应用的孤立残留（保守高精度：仅识别 3 段反向域名 Bundle ID 命名条目，排除 Apple/系统/当前已安装/AI 资产）
+/// 扫描已卸载应用的孤立残留（保守高精度：仅识别 3 段反向域名 Bundle ID 命名条目，排除 Apple/系统/当前已安装及其嵌套组件/活跃 LaunchAgent/AI 资产）
 pub fn scan_orphan_remnants(
     home_root: &Path,
     custom_protected: &[String],
     cancelled: &Arc<AtomicBool>,
 ) -> Vec<PlanItem> {
-    let mut installed_bundles: HashSet<String> = HashSet::new();
-    let app_roots = [
-        PathBuf::from("/Applications"),
-        home_root.join("Applications"),
-        PathBuf::from("/System/Applications"),
-        PathBuf::from("/System/Applications/Utilities"),
-    ];
-    for root in app_roots {
-        let Ok(rd) = fs::read_dir(&root) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("app") {
-                continue;
-            }
-            if let Ok(val) = plist::Value::from_file(p.join("Contents/Info.plist"))
-                && let Some(dict) = val.into_dictionary()
-                && let Some(bid) = dict.get("CFBundleIdentifier").and_then(|v| v.as_string())
-            {
-                let b = bid.trim().to_lowercase();
-                if !b.is_empty() {
-                    installed_bundles.insert(b);
-                }
-            }
-        }
-    }
+    let installed_bundles = collect_installed_and_active_bundle_ids(home_root);
+    let installed_vendor_products: HashSet<String> = installed_bundles
+        .iter()
+        .filter_map(|b| bundle_without_tld(b))
+        .collect();
 
     let safe_prefixes = [
         "com.apple.",
@@ -843,12 +821,13 @@ pub fn scan_orphan_remnants(
                 continue;
             }
 
-            // 与已安装应用精确匹配或归属同一应用前缀（如 helper / shipit）则跳过
+            // 与已安装应用（含嵌套 Helper/PlugIn/LoginItem、活跃 LaunchAgent、伴随别名及跨 TLD 同名包）匹配则跳过
             let belongs_to_installed = installed_bundles.iter().any(|b| {
                 normalized == b
                     || normalized.starts_with(&format!("{b}."))
                     || b.starts_with(&format!("{normalized}."))
-            });
+            }) || bundle_without_tld(normalized)
+                .is_some_and(|vp| installed_vendor_products.contains(&vp));
             if belongs_to_installed {
                 continue;
             }
@@ -888,6 +867,157 @@ pub fn scan_orphan_remnants(
 
     items.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.title.cmp(&b.title)));
     items
+}
+
+fn bundle_without_tld(bundle_id: &str) -> Option<String> {
+    let mut parts = bundle_id.split('.');
+    let _tld = parts.next()?;
+    let vendor = parts.next()?;
+    let product = parts.next()?;
+    if vendor.is_empty() || product.is_empty() {
+        return None;
+    }
+    let mut rest = vec![vendor, product];
+    rest.extend(parts);
+    Some(rest.join("."))
+}
+
+fn read_bundle_id_from_plist(info_plist: &Path) -> Option<String> {
+    let val = plist::Value::from_file(info_plist).ok()?;
+    let dict = val.into_dictionary()?;
+    let bid = dict.get("CFBundleIdentifier")?.as_string()?;
+    let lower = bid.trim().to_lowercase();
+    (!lower.is_empty()).then_some(lower)
+}
+
+fn collect_nested_bundle_ids(app_path: &Path, out: &mut HashSet<String>) {
+    let contents = app_path.join("Contents");
+    let nested_dirs = [
+        contents.join("MacOS"),
+        contents.join("Helpers"),
+        contents.join("PlugIns"),
+        contents.join("Frameworks"),
+        contents.join("Library/LoginItems"),
+        contents.join("Library/QuickLook"),
+        contents.join("XPCServices"),
+    ];
+    for dir in nested_dirs {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let ext = p.extension().and_then(|e| e.to_str());
+            if !matches!(ext, Some("app" | "appex" | "xpc" | "framework" | "qlgenerator")) {
+                continue;
+            }
+            for rel in ["Contents/Info.plist", "Resources/Info.plist", "Info.plist"] {
+                if let Some(bid) = read_bundle_id_from_plist(&p.join(rel)) {
+                    out.insert(bid);
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn collect_launch_agent_bundle_ids(home_root: &Path, out: &mut HashSet<String>) {
+    let agent_dirs = [
+        home_root.join("Library/LaunchAgents"),
+        PathBuf::from("/Library/LaunchAgents"),
+        PathBuf::from("/Library/LaunchDaemons"),
+    ];
+    for dir in agent_dirs {
+        let Ok(rd) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("plist") {
+                continue;
+            }
+            let Ok(val) = plist::Value::from_file(&p) else {
+                continue;
+            };
+            let Some(dict) = val.into_dictionary() else {
+                continue;
+            };
+            if let Some(label) = dict.get("Label").and_then(|v| v.as_string()) {
+                let lower = label.trim().to_lowercase();
+                if !lower.is_empty() {
+                    out.insert(lower);
+                }
+            }
+            if let Some(assoc) = dict
+                .get("AssociatedBundleIdentifiers")
+                .and_then(|v| v.as_array())
+            {
+                for item in assoc {
+                    if let Some(s) = item.as_string() {
+                        let lower = s.trim().to_lowercase();
+                        if !lower.is_empty() {
+                            out.insert(lower);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 收集当前已安装应用（含嵌套 Helper/PlugIn/LoginItem）、活跃 LaunchAgent 及已安装主应用的已知伴随前缀。
+fn collect_installed_and_active_bundle_ids(home_root: &Path) -> HashSet<String> {
+    let mut bundles = HashSet::new();
+    let app_roots = [
+        PathBuf::from("/Applications"),
+        home_root.join("Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ];
+    for root in app_roots {
+        let Ok(rd) = fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) != Some("app") {
+                continue;
+            }
+            if let Some(bid) = read_bundle_id_from_plist(&p.join("Contents/Info.plist")) {
+                bundles.insert(bid);
+            }
+            collect_nested_bundle_ids(&p, &mut bundles);
+        }
+    }
+
+    collect_launch_agent_bundle_ids(home_root, &mut bundles);
+
+    // 仅当主应用确实已安装时，将其官方伴随前缀加入活跃集合，卸载主应用后仍可正常检出
+    const COMPANION_ALIASES: &[(&str, &[&str])] = &[
+        ("com.tencent.meeting", &["com.tencent.wemeet"]),
+        (
+            "com.epicgames.epicgameslauncher",
+            &["com.epicgames.epicgamesmodsdk"],
+        ),
+        (
+            "com.docker.docker",
+            &["com.electron.dockerdesktop", "com.docker.sailor"],
+        ),
+        ("com.google.chrome", &["com.google.keystone"]),
+    ];
+    let snapshot: Vec<String> = bundles.iter().cloned().collect();
+    for (primary, companions) in COMPANION_ALIASES {
+        if snapshot
+            .iter()
+            .any(|b| b == primary || b.starts_with(&format!("{primary}.")))
+        {
+            for &alias in *companions {
+                bundles.insert(alias.to_owned());
+            }
+        }
+    }
+
+    bundles
 }
 
 fn looks_like_bundle_id(s: &str) -> bool {
@@ -985,6 +1115,82 @@ mod tests {
             !orphans
                 .iter()
                 .any(|i| i.title.contains("com.vendor.keepme"))
+        );
+    }
+
+    #[test]
+    fn orphan_scan_skips_nested_helpers_tld_variants_launch_agents_and_companions() {
+        let home = tempdir().unwrap();
+
+        // 1. 嵌套 Helper .app（模拟 Docker.app 内嵌 com.electron.dockerdesktop）
+        let nested_app =
+            home.path()
+                .join("Applications/ContainerTool.app/Contents/MacOS/Desktop Helper.app/Contents");
+        fs::create_dir_all(&nested_app).unwrap();
+        fs::write(
+            home.path()
+                .join("Applications/ContainerTool.app/Contents/Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.example.container</string></dict></plist>"#,
+        )
+        .unwrap();
+        fs::write(
+            nested_app.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.electron.containerhelper</string></dict></plist>"#,
+        )
+        .unwrap();
+
+        // 2. 跨 TLD 同名包（模拟 org.freecad.FreeCAD vs com.freecad.FreeCAD.plist）
+        let cad_app = home.path().join("Applications/CadApp.app/Contents");
+        fs::create_dir_all(&cad_app).unwrap();
+        fs::write(
+            cad_app.join("Info.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.samplecad.SampleCAD</string></dict></plist>"#,
+        )
+        .unwrap();
+
+        // 3. 活跃 LaunchAgent Label（模拟 com.google.keystone.agent）
+        let agents_dir = home.path().join("Library/LaunchAgents");
+        fs::create_dir_all(&agents_dir).unwrap();
+        fs::write(
+            agents_dir.join("com.sample.updater.agent.plist"),
+            r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>Label</key><string>com.sample.updater.agent</string></dict></plist>"#,
+        )
+        .unwrap();
+
+        let prefs = home.path().join("Library/Preferences");
+        fs::create_dir_all(&prefs).unwrap();
+        for name in [
+            "com.electron.containerhelper.plist",
+            "com.samplecad.SampleCAD.plist",
+            "com.sample.updater.agent.plist",
+            "com.removed.realorphan.plist",
+        ] {
+            fs::write(prefs.join(name), b"bplist00").unwrap();
+        }
+
+        let orphans = scan_orphan_remnants(home.path(), &[], &Arc::new(AtomicBool::new(false)));
+        let titles: Vec<&str> = orphans.iter().map(|i| i.title.as_str()).collect();
+        assert!(
+            !titles
+                .iter()
+                .any(|t| t.contains("com.electron.containerhelper")),
+            "nested helper must not be flagged as orphan: {titles:?}"
+        );
+        assert!(
+            !titles
+                .iter()
+                .any(|t| t.contains("com.samplecad.SampleCAD")),
+            "cross-TLD same vendor.product must not be flagged as orphan: {titles:?}"
+        );
+        assert!(
+            !titles
+                .iter()
+                .any(|t| t.contains("com.sample.updater.agent")),
+            "active LaunchAgent preference must not be flagged as orphan: {titles:?}"
+        );
+        assert!(
+            titles.iter().any(|t| t.contains("com.removed.realorphan")),
+            "real uninstalled app preference must still be detected: {titles:?}"
         );
     }
 
